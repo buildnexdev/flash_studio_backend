@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { execute, query, queryOne } from '../../db/pool.js';
-import { storage } from '../../lib/storage.js';
+import { contentTypeFor, storage } from '../../lib/storage.js';
 import { randomToken } from '../../utils/crypto.js';
 import { notFound } from '../../utils/errors.js';
 
@@ -313,11 +313,28 @@ export async function removePage(id: number, companyId?: number | null) {
     await execute('DELETE FROM tblTrackablePage WHERE id = ?', [id]);
 }
 
+export async function loadPageRow(token: string) {
+    await ensureSchema();
+    const row = await queryOne<PageRow>('SELECT * FROM tblTrackablePage WHERE token = ?', [token]);
+    if (!row) throw notFound('Page');
+    return row;
+}
+
+export async function coverFile(token: string) {
+    const row = await loadPageRow(token);
+    const images = parseImages(row.images_json);
+    const image = images[Math.min(row.cover_index, Math.max(images.length - 1, 0))] ?? images[0];
+    if (!image) throw notFound('Cover');
+    return { buffer: await storage.get(image.key), contentType: contentTypeFor(image.key), name: image.name };
+}
+
 export async function openPublicPage(token: string, clientLabel: string | null, meta: { ip: string; userAgent: string }) {
     await ensureSchema();
     const row = await queryOne<PageRow>('SELECT * FROM tblTrackablePage WHERE token = ?', [token]);
     if (!row) throw notFound('Page');
-    await execute('INSERT INTO tblTrackablePageView (page_id, client_label, ip, user_agent) VALUES (?, ?, ?, ?)', [row.id, clientLabel?.slice(0, 120) || null, meta.ip, meta.userAgent]);
+    if (!/whatsapp|facebookexternalhit|twitterbot|slackbot|linkedinbot|discordbot|telegrambot/i.test(meta.userAgent)) {
+        await execute('INSERT INTO tblTrackablePageView (page_id, client_label, ip, user_agent) VALUES (?, ?, ?, ?)', [row.id, clientLabel?.slice(0, 120) || null, meta.ip, meta.userAgent]);
+    }
     const page = await present(row, false);
     const name = clientLabel?.trim() || 'there';
     return {

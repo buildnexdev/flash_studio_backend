@@ -10,7 +10,9 @@ export function cryptoMiddleware(req: Request, res: Response, next: NextFunction
         req.path === '/api/health' ||
         req.path.startsWith('/crypto-tool') ||
         req.path.startsWith('/api/payments/webhook') ||
-        req.path.startsWith('/api/files/');
+        req.path.startsWith('/api/files/') ||
+        req.path.startsWith('/p/') ||
+        /\/api\/public\/pages\/[^/]+\/cover$/.test(req.path);
 
     if (isExcluded) {
         return next();

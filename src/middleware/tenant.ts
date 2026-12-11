@@ -29,6 +29,8 @@ function slugFromRequest(req: Request): string | null {
     if (typeof header === 'string' && header.trim()) return header.trim().toLowerCase();
     const cookie = req.cookies?.[STUDIO_COOKIE];
     if (typeof cookie === 'string' && cookie.trim()) return cookie.trim().toLowerCase();
+    const query = req.query.studio;
+    if (typeof query === 'string' && query.trim()) return query.trim().toLowerCase();
     return null;
 }
 

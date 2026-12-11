@@ -1,6 +1,7 @@
-import { Router } from 'express';
+import { Router, type Request, type Response } from 'express';
 import multer from 'multer';
 import { z } from 'zod';
+import { config } from '../../config/env.js';
 import { authenticate, requirePermission } from '../../middleware/auth.js';
 import { validate } from '../../middleware/validate.js';
 import { asyncHandler, clientIp, created, ok, userAgent } from '../../utils/http.js';
@@ -91,7 +92,59 @@ trackablePageRoutes.delete('/:id', validate(z.object({ id: z.coerce.number().int
 
 export const publicTrackablePageRoutes = Router();
 
+publicTrackablePageRoutes.get('/:token/cover', asyncHandler(async (req, res) => {
+    const file = await pages.coverFile(req.params.token);
+    res.setHeader('Content-Type', file.contentType);
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.send(file.buffer);
+}));
+
 publicTrackablePageRoutes.get('/:token', asyncHandler(async (req, res) => {
     const client = typeof req.query.client === 'string' ? req.query.client : null;
     ok(res, await pages.openPublicPage(req.params.token, client, { ip: clientIp(req), userAgent: userAgent(req) }));
 }));
+
+const escapeHtml = (value: string) =>
+    value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+export async function sharePageHtml(req: Request, res: Response) {
+    const token = String(req.params.token ?? '');
+    const row = await pages.loadPageRow(token);
+    const studio = typeof req.query.studio === 'string' ? req.query.studio : '';
+    const client = typeof req.query.client === 'string' ? req.query.client : '';
+    const title = escapeHtml(row.title.replaceAll('@clientName', client.trim() || 'there'));
+    const description = escapeHtml((row.description ?? 'Open this page to see photos and details.').replaceAll('@clientName', client.trim() || 'there').slice(0, 180));
+    const cover = new URL(`/api/public/pages/${encodeURIComponent(token)}/cover`, config.BACKEND_URL);
+    if (studio) cover.searchParams.set('studio', studio);
+    const next = new URL(`/p/${encodeURIComponent(token)}`, config.FRONTEND_URL);
+    if (studio) next.searchParams.set('studio', studio);
+    if (client) next.searchParams.set('client', client);
+    const image = escapeHtml(cover.toString());
+    const canonical = escapeHtml(`${config.BACKEND_URL}${req.originalUrl}`);
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(`<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>${title}</title>
+  <meta name="description" content="${description}">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="${title}">
+  <meta property="og:description" content="${description}">
+  <meta property="og:image" content="${image}">
+  <meta property="og:image:alt" content="${title}">
+  <meta property="og:url" content="${canonical}">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="${title}">
+  <meta name="twitter:description" content="${description}">
+  <meta name="twitter:image" content="${image}">
+  <link rel="image_src" href="${image}">
+  <meta http-equiv="refresh" content="0;url=${escapeHtml(next.toString())}">
+</head>
+<body>
+  <p>Opening <a href="${escapeHtml(next.toString())}">${title}</a>…</p>
+  <script>location.replace(${JSON.stringify(next.toString())})</script>
+</body>
+</html>`);
+}
