@@ -5,7 +5,7 @@ import type { NextFunction, Request, Response } from 'express';
 import jwt from 'jsonwebtoken';
 import { config } from '../config/env.js';
 import { applyPageRules, matchPageRequest, type PageRule } from '../config/pages.js';
-import { ROLE_LEVEL, primaryRole, type Permission, type RoleCode } from '../config/rbac.js';
+import { ROLE_LEVEL, ROLE_PERMISSIONS, primaryRole, type Permission, type RoleCode } from '../config/rbac.js';
 import { currentDatabaseKey, currentStudioSlug, execute, query, queryOne, runInTenant } from '../db/pool.js';
 import { resolveTenant } from '../modules/companies/companies.service.js';
 import { forbidden, unauthorized } from '../utils/errors.js';
@@ -111,7 +111,15 @@ export async function loadAuthUser(userId: number): Promise<AuthUser | null> {
     );
     const roles = [...new Set(perms.map((p) => p.role))];
     const rolePerms = new Set(perms.map((p) => p.permission).filter((p): p is Permission => !!p));
-    const pageRules = roles.includes('SUPER_ADMIN') ? new Map<string, PageRule>() : await loadPageRules(userId);
+    // Role level 1 (studio owner / company admin) and 100 (super admin) always receive the full role grant,
+    // even when the tenant database has not caught up with new permissions such as dashboard.view.
+    if (grantsFullAccess(roles)) {
+        for (const role of roles) {
+            const granted = (ROLE_PERMISSIONS as Partial<Record<string, readonly Permission[]>>)[role];
+            granted?.forEach((code) => rolePerms.add(code));
+        }
+    }
+    const pageRules = grantsFullAccess(roles) ? new Map<string, PageRule>() : await loadPageRules(userId);
     const user: AuthUser = {
         id: row.id,
         companyId: row.company_id,
@@ -202,8 +210,17 @@ export async function optionalAuth(req: Request, _res: Response, next: NextFunct
     next();
 }
 
+/** Studio owner, company admin, and super admin keep every page the role defines in code. */
+export function grantsFullAccess(roles: readonly string[]): boolean {
+    return roles.some((role) => {
+        if (!(role in ROLE_LEVEL)) return false;
+        const level = ROLE_LEVEL[role as RoleCode];
+        return level === 1 || level === 100;
+    });
+}
+
 export const hasPermission = (user: AuthUser | undefined, ...perms: Permission[]): boolean =>
-    !!user && perms.some((p) => user.permissions.has(p));
+    !!user && (grantsFullAccess(user.roles) || perms.some((p) => user.permissions.has(p)));
 
 export const hasRole = (user: AuthUser | undefined, ...roles: RoleCode[]): boolean => !!user && roles.some((r) => user.roles.includes(r));
 
