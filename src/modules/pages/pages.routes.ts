@@ -64,6 +64,26 @@ trackablePageRoutes.put(
     }),
 );
 
+trackablePageRoutes.put(
+    '/:id',
+    validate(z.object({ id: z.coerce.number().int().positive() }), 'params'),
+    upload.fields([{ name: 'images', maxCount: 20 }, { name: 'attachment', maxCount: 1 }]),
+    asyncHandler(async (req, res) => {
+        let raw: unknown = {};
+        try {
+            raw = JSON.parse(String(req.body?.payload ?? '{}'));
+        } catch {
+            throw badRequest('Page details were not valid.');
+        }
+        const input = payloadSchema.extend({
+            keepKeys: z.array(z.string()).optional(),
+            order: z.array(z.string()).optional(),
+        }).parse(raw);
+        const files = (req.files ?? {}) as { images?: Express.Multer.File[]; attachment?: Express.Multer.File[] };
+        ok(res, await pages.updatePage(Number(req.params.id), input, files, req.user?.companyId), 'Page updated');
+    }),
+);
+
 trackablePageRoutes.delete('/:id', validate(z.object({ id: z.coerce.number().int().positive() }), 'params'), asyncHandler(async (req, res) => {
     await pages.removePage(Number(req.params.id), req.user?.companyId);
     ok(res, null, 'Page deleted');

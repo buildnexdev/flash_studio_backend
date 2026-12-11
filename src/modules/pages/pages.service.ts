@@ -34,7 +34,7 @@ interface PageRow {
 }
 
 export interface PageInput {
-    kind: PageKind;
+    kind?: PageKind;
     title: string;
     description?: string | null;
     coverIndex?: number;
@@ -44,6 +44,8 @@ export interface PageInput {
     youtubeUrl?: string | null;
     mapQuery?: string | null;
     shareMessage?: string | null;
+    keepKeys?: string[];
+    order?: string[];
 }
 
 let schemaReady: Promise<void> | null = null;
@@ -110,7 +112,7 @@ export const youtubeId = (url: string | null | undefined) => {
 
 async function present(row: PageRow, withStats = false) {
     const images = parseImages(row.images_json);
-    const signed = await Promise.all(images.map(async (image) => ({ name: image.name, url: await storage.signedUrl(image.key) })));
+    const signed = await Promise.all(images.map(async (image) => ({ key: image.key, name: image.name, url: await storage.signedUrl(image.key) })));
     const cover = signed[Math.min(row.cover_index, Math.max(signed.length - 1, 0))] ?? signed[0] ?? null;
     const stats = withStats ? await viewStats(row.id) : undefined;
     return {
@@ -180,13 +182,7 @@ export async function createPage(
 ) {
     await ensureSchema();
     const token = randomToken(18).replace(/[^A-Za-z0-9]/g, '').slice(0, 24);
-    const images: ImageItem[] = [];
-    for (const file of files.images ?? []) {
-        const ext = path.extname(file.originalname).toLowerCase() || '.jpg';
-        const key = `pages/${token}/${randomToken(8)}${ext}`;
-        await storage.put(key, file.buffer, file.mimetype);
-        images.push({ key, name: file.originalname.slice(0, 160) });
-    }
+    const images = await storeImages(token, files.images ?? []);
     let attachmentKey: string | null = null;
     let attachmentName: string | null = null;
     const attachment = files.attachment?.[0];
@@ -205,7 +201,7 @@ export async function createPage(
         [
             actor.companyId,
             actor.id,
-            input.kind,
+            input.kind ?? 'product',
             input.title.trim(),
             input.description?.trim() || null,
             JSON.stringify(images),
@@ -222,6 +218,81 @@ export async function createPage(
         ],
     );
     return getPage(result.insertId, actor.companyId);
+}
+
+async function storeImages(token: string, files: { buffer: Buffer; originalname: string; mimetype: string }[] = []) {
+    const images: ImageItem[] = [];
+    for (const file of files) {
+        const ext = path.extname(file.originalname).toLowerCase() || '.jpg';
+        const key = `pages/${token}/${randomToken(8)}${ext}`;
+        await storage.put(key, file.buffer, file.mimetype);
+        images.push({ key, name: file.originalname.slice(0, 160) });
+    }
+    return images;
+}
+
+export async function updatePage(
+    id: number,
+    input: PageInput,
+    files: { images?: { buffer: Buffer; originalname: string; mimetype: string }[]; attachment?: { buffer: Buffer; originalname: string; mimetype: string }[] },
+    companyId?: number | null,
+) {
+    await ensureSchema();
+    const row = await queryOne<PageRow>('SELECT * FROM tblTrackablePage WHERE id = ?' + (companyId ? ' AND company_id = ?' : ''), companyId ? [id, companyId] : [id]);
+    if (!row) throw notFound('Page');
+    const existing = parseImages(row.images_json);
+    const added = await storeImages(row.token, files.images ?? []);
+    const keepKeys = input.keepKeys ?? existing.map((image) => image.key);
+    const order = input.order?.length
+        ? input.order
+        : [...keepKeys, ...added.map((_, index) => `__new_${index}`)];
+    const byKey = new Map(existing.map((image) => [image.key, image]));
+    const images: ImageItem[] = [];
+    for (const item of order) {
+        const addedMatch = item.match(/^__new_(\d+)$/);
+        if (addedMatch) {
+            const next = added[Number(addedMatch[1])];
+            if (next) images.push(next);
+            continue;
+        }
+        const kept = byKey.get(item);
+        if (kept) images.push(kept);
+    }
+    for (const image of existing) {
+        if (!images.some((kept) => kept.key === image.key)) await storage.delete(image.key).catch(() => undefined);
+    }
+    let attachmentKey = row.attachment_key;
+    let attachmentName = row.attachment_name;
+    const attachment = files.attachment?.[0];
+    if (attachment) {
+        if (attachmentKey) await storage.delete(attachmentKey).catch(() => undefined);
+        const ext = path.extname(attachment.originalname).toLowerCase() || '';
+        attachmentKey = `pages/${row.token}/file-${randomToken(8)}${ext}`;
+        attachmentName = attachment.originalname.slice(0, 180);
+        await storage.put(attachmentKey, attachment.buffer, attachment.mimetype);
+    }
+    const coverIndex = Math.min(Math.max(input.coverIndex ?? row.cover_index, 0), Math.max(images.length - 1, 0));
+    await execute(
+        `UPDATE tblTrackablePage SET title = ?, description = ?, images_json = ?, cover_index = ?, website_url = ?, website_icon = ?,
+            attachment_key = ?, attachment_name = ?, attachment_icon = ?, youtube_url = ?, map_query = ?, share_message = COALESCE(?, share_message)
+         WHERE id = ?`,
+        [
+            input.title.trim(),
+            input.description?.trim() || null,
+            JSON.stringify(images),
+            coverIndex,
+            input.websiteUrl?.trim() || null,
+            input.websiteIcon || row.website_icon || 'globe',
+            attachmentKey,
+            attachmentName,
+            input.attachmentIcon || row.attachment_icon || 'file',
+            input.youtubeUrl?.trim() || null,
+            input.mapQuery?.trim() || null,
+            input.shareMessage?.trim() || null,
+            id,
+        ],
+    );
+    return getPage(id, companyId);
 }
 
 export async function updateShareMessage(id: number, message: string, companyId?: number | null) {
