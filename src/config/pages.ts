@@ -20,7 +20,7 @@ export interface PageDef {
 
 /** Admin pages that can be switched on or off per user. */
 export const PAGES: PageDef[] = [
-    { key: 'dashboard', label: 'Dashboard', group: 'Overview', view: ['dashboard.view'], manage: [], api: [] },
+    { key: 'dashboard', label: 'Dashboard', group: 'Overview', view: ['dashboard.view'], manage: [], api: ['/api/reports/dashboard'] },
     { key: 'staff', label: 'Staff', group: 'Master', view: ['staff.manage'], manage: ['staff.manage', 'users.manage'], api: ['/api/users'] },
     { key: 'customers', label: 'Customers', group: 'Master', view: ['customers.view'], manage: ['customers.manage'], api: ['/api/customers'] },
     { key: 'services', label: 'Services', group: 'Master', view: ['pricing.manage'], manage: ['pricing.manage'], api: ['/api/catalog/services'] },

@@ -25,6 +25,8 @@ export interface AuthUser {
     permissions: Set<Permission>;
     /** Per-user page overrides; empty when the role decides everything. */
     pageRules: Map<string, PageRule>;
+    /** Role level 1 (studio owner / company admin), level 100 (super admin), or is_admin. */
+    fullAccess: boolean;
     customerId: number | null;
     tokenVersion: number;
 }
@@ -51,6 +53,39 @@ const userCacheKey = (userId: number) => `${currentDatabaseKey()}:${userId}`;
 export function invalidateUserCache(userId?: number): void {
     if (userId === undefined) cache.clear();
     else cache.delete(userCacheKey(userId));
+}
+
+type RoleGrant = { role: RoleCode; level: number | null; permission: Permission | null };
+
+/** Roles from tblUserRole and from tblUser.role_id, with the level stored on tblRole. */
+async function loadRoleGrants(userId: number): Promise<RoleGrant[]> {
+    const withLevel = `SELECT r.code AS role, r.level AS level, p.code AS permission
+           FROM tblUserRole ur
+           JOIN tblRole r ON r.id = ur.role_id
+           LEFT JOIN tblRolePermission rp ON rp.role_id = r.id
+           LEFT JOIN tblPermission p ON p.id = rp.permission_id
+          WHERE ur.user_id = ?
+          UNION
+         SELECT r.code, r.level, p.code
+           FROM tblUser u
+           JOIN tblRole r ON r.id = u.role_id
+           LEFT JOIN tblRolePermission rp ON rp.role_id = r.id
+           LEFT JOIN tblPermission p ON p.id = rp.permission_id
+          WHERE u.id = ?`;
+    try {
+        return await query<RoleGrant>(withLevel, [userId, userId]);
+    } catch {
+        const rows = await query<{ role: RoleCode; permission: Permission | null }>(
+            `SELECT r.code AS role, p.code AS permission
+               FROM tblUserRole ur
+               JOIN tblRole r ON r.id = ur.role_id
+               LEFT JOIN tblRolePermission rp ON rp.role_id = r.id
+               LEFT JOIN tblPermission p ON p.id = rp.permission_id
+              WHERE ur.user_id = ?`,
+            [userId],
+        );
+        return rows.map((row) => ({ ...row, level: null }));
+    }
 }
 
 export async function loadAuthUser(userId: number): Promise<AuthUser | null> {
@@ -100,26 +135,19 @@ export async function loadAuthUser(userId: number): Promise<AuthUser | null> {
         execute('UPDATE tblUserRole SET company_id = ? WHERE user_id = ? AND company_id IS NULL', [row.company_id, userId]).catch(() => {});
     }
 
-    const perms = await query<{ role: RoleCode; permission: Permission | null }>(
-        `SELECT r.code AS role, p.code AS permission
-           FROM tblUserRole ur
-           JOIN tblRole r ON r.id = ur.role_id
-           LEFT JOIN tblRolePermission rp ON rp.role_id = r.id
-           LEFT JOIN tblPermission p ON p.id = rp.permission_id
-          WHERE ur.user_id = ?`,
-        [userId],
-    );
+    const perms = await loadRoleGrants(userId);
     const roles = [...new Set(perms.map((p) => p.role))];
     const rolePerms = new Set(perms.map((p) => p.permission).filter((p): p is Permission => !!p));
-    // Role level 1 (studio owner / company admin) and 100 (super admin) always receive the full role grant,
-    // even when the tenant database has not caught up with new permissions such as dashboard.view.
-    if (grantsFullAccess(roles)) {
+    const fullAccess = !!row.is_admin || perms.some((p) => p.level === 1 || p.level === 100) || grantsFullAccess(roles);
+    if (fullAccess) {
         for (const role of roles) {
             const granted = (ROLE_PERMISSIONS as Partial<Record<string, readonly Permission[]>>)[role];
             granted?.forEach((code) => rolePerms.add(code));
         }
+        if (!rolePerms.has('dashboard.view')) rolePerms.add('dashboard.view');
+        if (!rolePerms.has('reports.view')) rolePerms.add('reports.view');
     }
-    const pageRules = grantsFullAccess(roles) ? new Map<string, PageRule>() : await loadPageRules(userId);
+    const pageRules = fullAccess ? new Map<string, PageRule>() : await loadPageRules(userId);
     const user: AuthUser = {
         id: row.id,
         companyId: row.company_id,
@@ -130,9 +158,10 @@ export async function loadAuthUser(userId: number): Promise<AuthUser | null> {
         email: row.email,
         phone: row.phone,
         roles,
-        isAdmin: !!row.is_admin || roles.includes('SUPER_ADMIN'),
+        isAdmin: !!row.is_admin || roles.includes('SUPER_ADMIN') || fullAccess,
         permissions: pageRules.size ? applyPageRules(rolePerms, pageRules) : rolePerms,
         pageRules,
+        fullAccess,
         customerId: row.customer_id,
         tokenVersion: row.token_version,
     };
@@ -186,7 +215,7 @@ export async function authenticate(req: Request, _res: Response, next: NextFunct
     const user = await userFromAccessToken(token).catch(() => null);
     if (!user) return next(unauthorized('Your session has expired. Please sign in again.'));
     req.user = user;
-    if (user.pageRules.size) {
+    if (!user.fullAccess && user.pageRules.size) {
         const hit = matchPageRequest(req.method, (req.originalUrl ?? req.url).split('?')[0]);
         const rule = hit && user.pageRules.get(hit.page.key);
         if (hit && rule && !rule[hit.action]) return next(forbidden(`You do not have permission to ${hit.action} on ${hit.page.label}.`));
@@ -220,7 +249,7 @@ export function grantsFullAccess(roles: readonly string[]): boolean {
 }
 
 export const hasPermission = (user: AuthUser | undefined, ...perms: Permission[]): boolean =>
-    !!user && (grantsFullAccess(user.roles) || perms.some((p) => user.permissions.has(p)));
+    !!user && (user.fullAccess || grantsFullAccess(user.roles) || perms.some((p) => user.permissions.has(p)));
 
 export const hasRole = (user: AuthUser | undefined, ...roles: RoleCode[]): boolean => !!user && roles.some((r) => user.roles.includes(r));
 
