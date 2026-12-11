@@ -28,6 +28,7 @@ import paymentRoutes from './modules/payments/payments.routes.js';
 import photoRoutes from './modules/photos/photos.routes.js';
 import { deliveryRouter, printingRouter, proofsRouter } from './modules/production/production.routes.js';
 import publicRoutes from './modules/public/public.routes.js';
+import { publicTrackablePageRoutes, trackablePageRoutes } from './modules/pages/pages.routes.js';
 import selectionRoutes from './modules/selections/selections.routes.js';
 import assetRoutes from './modules/system/asset.routes.js';
 import payrollRoutes from './modules/system/payroll.routes.js';
@@ -170,7 +171,9 @@ export function createApp() {
 
     app.use('/api/auth', authRoutes);
     app.use('/api/public/companies', companyPublicRoutes);
+    app.use('/api/public/pages', publicTrackablePageRoutes);
     app.use('/api/public', publicRoutes);
+    app.use('/api/pages', trackablePageRoutes);
     app.use('/api/gallery', publicGalleryRoutes);
     app.use('/api/companies', companyRoutes);
     app.use('/api/users', userRoutes);
