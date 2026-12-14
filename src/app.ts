@@ -173,6 +173,7 @@ export function createApp() {
             next(error);
         }
     };
+    app.get('/p/:studio/:slug/:token', sendSharePage);
     app.get('/p/:studio/:token', sendSharePage);
     app.get('/p/:token', sendSharePage);
     app.use('/api/files', fileRoutes);

@@ -361,7 +361,14 @@ export async function listPagesForCustomer(customerId: number) {
 
 export async function loadPageRow(token: string) {
     await ensureSchema();
-    const row = await queryOne<PageRow>('SELECT * FROM tblTrackablePage WHERE token = ?', [token]);
+    const row = await queryOne<PageRow>(
+        `SELECT p.*, c.name AS customer_name, e.title AS event_title
+           FROM tblTrackablePage p
+           LEFT JOIN tblCustomer c ON c.id = p.customer_id
+           LEFT JOIN tblEvent e ON e.id = p.event_id
+          WHERE p.token = ?`,
+        [token],
+    );
     if (!row) throw notFound('Page');
     return row;
 }
@@ -376,13 +383,21 @@ export async function coverFile(token: string) {
 
 export async function openPublicPage(token: string, clientLabel: string | null, meta: { ip: string; userAgent: string }) {
     await ensureSchema();
-    const row = await queryOne<PageRow>('SELECT * FROM tblTrackablePage WHERE token = ?', [token]);
+    const row = await queryOne<PageRow>(
+        `SELECT p.*, c.name AS customer_name, e.title AS event_title
+           FROM tblTrackablePage p
+           LEFT JOIN tblCustomer c ON c.id = p.customer_id
+           LEFT JOIN tblEvent e ON e.id = p.event_id
+          WHERE p.token = ?`,
+        [token],
+    );
     if (!row) throw notFound('Page');
+    const label = clientLabel?.trim() || row.customer_name?.trim() || null;
     if (!/whatsapp|facebookexternalhit|twitterbot|slackbot|linkedinbot|discordbot|telegrambot/i.test(meta.userAgent)) {
-        await execute('INSERT INTO tblTrackablePageView (page_id, client_label, ip, user_agent) VALUES (?, ?, ?, ?)', [row.id, clientLabel?.slice(0, 120) || null, meta.ip, meta.userAgent]);
+        await execute('INSERT INTO tblTrackablePageView (page_id, client_label, ip, user_agent) VALUES (?, ?, ?, ?)', [row.id, label?.slice(0, 120) || null, meta.ip, meta.userAgent]);
     }
     const page = await present(row, false);
-    const name = clientLabel?.trim() || 'there';
+    const name = label || 'there';
     return {
         ...page,
         title: page.title.replaceAll('@clientName', name),
