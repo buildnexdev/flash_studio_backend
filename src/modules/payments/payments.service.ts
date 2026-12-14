@@ -172,6 +172,9 @@ async function applyEffects(conn: PoolConnection, p: PaymentRow, ctx: AuditConte
         effects.physical = ['PRINT', 'FRAME', 'CANVAS', 'ALBUM'].includes(r.type);
         effects.photoIds = r.photoIds;
     }
+    if (!effects.description) {
+        effects.description = p.purpose === 'ADVANCE' ? 'Event booking advance' : p.purpose === 'BALANCE' ? 'Event final balance' : `Payment ${p.payment_no}`;
+    }
     return effects;
 }
 
@@ -296,6 +299,45 @@ export async function recordOfflinePayment(input: { bookingId?: number; orderId?
     return applySuccess(res.insertId, input.reference ?? null, input.method, ctx, actor.id);
 }
 
+const METHOD_MAP: Record<string, string> = {
+    CASH: 'cash',
+    UPI: 'upi',
+    BANK_TRANSFER: 'bank_transfer',
+    CARD: 'card',
+    CHEQUE: 'cheque',
+};
+
+/** Day-to-day income that is actually a client collection (advance / balance). Booking is optional. */
+export async function recordCashbookCollection(
+    input: {
+        customerId: number;
+        bookingId?: number | null;
+        eventId?: number | null;
+        amount: number;
+        method: string;
+        reference?: string | null;
+        purpose: 'ADVANCE' | 'BALANCE';
+    },
+    actor: AuthUser,
+    ctx: AuditContext,
+) {
+    const customer = await queryOne<{ id: number; company_id: number | null }>('SELECT id, company_id FROM tblCustomer WHERE id = ? AND deleted_at IS NULL', [input.customerId]);
+    if (!customer) throw notFound('Customer');
+    let bookingId = input.bookingId ?? null;
+    if (!bookingId && input.eventId) {
+        const ev = await queryOne<{ booking_id: number | null; customer_id: number }>('SELECT booking_id, customer_id FROM tblEvent WHERE id = ? AND deleted_at IS NULL', [input.eventId]);
+        if (ev) bookingId = ev.booking_id;
+    }
+    const method = METHOD_MAP[input.method.toUpperCase()] ?? input.method.toLowerCase();
+    const companyId = actor.companyId ?? customer.company_id ?? 1;
+    const paymentNo = await nextNumber('payment');
+    const res = await execute(
+        "INSERT INTO tblPayment (company_id, payment_no, customer_id, booking_id, order_id, purpose, amount, currency, provider, provider_order_id, method, meta, status) VALUES (?, ?, ?, ?, NULL, ?, ?, ?, 'offline', ?, ?, ?, 'PROCESSING')",
+        [companyId, paymentNo, input.customerId, bookingId, input.purpose, input.amount, config.CURRENCY, `offline_${paymentNo}`, method, json({ reference: input.reference ?? null, source: 'cashbook' })],
+    );
+    return applySuccess(res.insertId, input.reference ?? null, method, ctx, actor.id);
+}
+
 export async function refundPayment(paymentId: number, amount: number | null, reason: string, ctx: AuditContext) {
     const p = await queryOne<PaymentRow & { refunded_amount: number }>('SELECT * FROM tblPayment WHERE id = ?', [paymentId]);
     if (!p) throw notFound('Payment');
@@ -342,7 +384,7 @@ export async function listPayments(f: PaymentFilter) {
     const where = ['1=1'];
     const params: unknown[] = [];
     if (f.companyId) {
-        where.push('p.company_id = ?');
+        where.push('COALESCE(p.company_id, c.company_id) = ?');
         params.push(f.companyId);
     }
     if (f.search) {

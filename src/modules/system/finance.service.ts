@@ -2,8 +2,10 @@
 // Devevloper : Nandhakumar@gmail.com
 // Last Edited : 13-11-2026
 import { execute, query, queryOne } from '../../db/pool.js';
-import { notFound } from '../../utils/errors.js';
+import type { AuthUser } from '../../middleware/auth.js';
+import { badRequest, notFound } from '../../utils/errors.js';
 import { audit, type AuditContext } from '../audit/audit.service.js';
+import { recordCashbookCollection } from '../payments/payments.service.js';
 
 export interface FinanceTransactionInput {
     type: 'INCOME' | 'EXPENSE';
@@ -13,6 +15,7 @@ export interface FinanceTransactionInput {
     referenceNo?: string | null;
     orderId?: number | null;
     eventId?: number | null;
+    customerId?: number | null;
     staffId?: number | null;
     assetId?: number | null;
     description: string;
@@ -56,41 +59,66 @@ export const DEFAULT_FINANCE_CATEGORIES = {
     ],
 };
 
+export const CLIENT_COLLECTION_CATEGORIES: Record<string, 'ADVANCE' | 'BALANCE'> = {
+    'Event Booking Advance': 'ADVANCE',
+    'Event Final Balance': 'BALANCE',
+};
+
+async function ensureFinanceColumns() {
+    const cols = await query<{ COLUMN_NAME: string }>(
+        `SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND LOWER(TABLE_NAME) = 'tblfinancetransaction'`,
+    );
+    const names = new Set(cols.map((col) => String(col.COLUMN_NAME).toLowerCase()));
+    if (!names.has('customer_id')) await execute('ALTER TABLE tblFinanceTransaction ADD COLUMN customer_id BIGINT UNSIGNED NULL');
+    if (!names.has('payment_id')) await execute('ALTER TABLE tblFinanceTransaction ADD COLUMN payment_id BIGINT UNSIGNED NULL');
+}
+
 export async function listFinanceTransactions(options: FinanceListOptions = {}) {
+    await ensureFinanceColumns();
     const conditions: string[] = [];
     const params: unknown[] = [];
 
     if (options.type && (options.type === 'INCOME' || options.type === 'EXPENSE')) {
-        conditions.push('type = ?');
+        conditions.push('ft.type = ?');
         params.push(options.type);
     }
     if (options.category && options.category !== 'All') {
-        conditions.push('category = ?');
+        conditions.push('ft.category = ?');
         params.push(options.category);
     }
     if (options.paymentMethod && options.paymentMethod !== 'All') {
-        conditions.push('payment_method = ?');
+        conditions.push('ft.payment_method = ?');
         params.push(options.paymentMethod);
     }
     if (options.startDate) {
-        conditions.push('transaction_date >= ?');
+        conditions.push('ft.transaction_date >= ?');
         params.push(options.startDate);
     }
     if (options.endDate) {
-        conditions.push('transaction_date <= ?');
+        conditions.push('ft.transaction_date <= ?');
         params.push(options.endDate);
     }
     if (options.search && options.search.trim()) {
         const s = `%${options.search.trim()}%`;
-        conditions.push('(description LIKE ? OR reference_no LIKE ? OR transaction_no LIKE ? OR category LIKE ?)');
-        params.push(s, s, s, s);
+        conditions.push('(ft.description LIKE ? OR ft.reference_no LIKE ? OR ft.transaction_no LIKE ? OR ft.category LIKE ? OR c.name LIKE ?)');
+        params.push(s, s, s, s, s);
     }
 
     const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
-    return query(`SELECT * FROM tblFinanceTransaction ${where} ORDER BY transaction_date DESC, id DESC`, params);
+    return query(
+        `SELECT ft.*, c.name AS customer_name
+           FROM tblFinanceTransaction ft
+           LEFT JOIN tblCustomer c ON c.id = ft.customer_id
+          ${where}
+          ORDER BY ft.transaction_date DESC, ft.id DESC`,
+        params,
+    );
 }
 
-export async function saveFinanceTransaction(id: number | null, input: FinanceTransactionInput, ctx: AuditContext) {
+export async function saveFinanceTransaction(id: number | null, input: FinanceTransactionInput, ctx: AuditContext, actor?: AuthUser | null) {
+    await ensureFinanceColumns();
+    const purpose = input.type === 'INCOME' ? CLIENT_COLLECTION_CATEGORIES[input.category] : undefined;
+    if (purpose && !input.customerId) throw badRequest('Pick the customer for an event advance or balance. It is posted to Payments.');
     const txnNo = 'TXN-' + Math.floor(100000 + Math.random() * 900000);
     const values = [
         input.type,
@@ -100,6 +128,7 @@ export async function saveFinanceTransaction(id: number | null, input: FinanceTr
         input.referenceNo ?? null,
         input.orderId ?? null,
         input.eventId ?? null,
+        input.customerId ?? null,
         input.staffId ?? null,
         input.assetId ?? null,
         input.description,
@@ -109,16 +138,34 @@ export async function saveFinanceTransaction(id: number | null, input: FinanceTr
 
     if (id) {
         await execute(
-            `UPDATE tblFinanceTransaction SET type = ?, category = ?, amount = ?, payment_method = ?, reference_no = ?, order_id = ?, event_id = ?, staff_id = ?, asset_id = ?, description = ?, transaction_date = ? WHERE id = ?`,
-            [...values.slice(0, 11), id]
+            `UPDATE tblFinanceTransaction SET type = ?, category = ?, amount = ?, payment_method = ?, reference_no = ?, order_id = ?, event_id = ?, customer_id = ?, staff_id = ?, asset_id = ?, description = ?, transaction_date = ? WHERE id = ?`,
+            [...values.slice(0, 12), id]
         );
     } else {
         id = (
             await execute(
-                `INSERT INTO tblFinanceTransaction (transaction_no, type, category, amount, payment_method, reference_no, order_id, event_id, staff_id, asset_id, description, transaction_date, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                `INSERT INTO tblFinanceTransaction (transaction_no, type, category, amount, payment_method, reference_no, order_id, event_id, customer_id, staff_id, asset_id, description, transaction_date, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
                 [txnNo, ...values]
             )
         ).insertId;
+    }
+
+    const row = await queryOne<{ id: number; payment_id: number | null }>('SELECT id, payment_id FROM tblFinanceTransaction WHERE id = ?', [id]);
+    if (purpose && actor && input.customerId && row && !row.payment_id) {
+        const payment = await recordCashbookCollection(
+            {
+                customerId: input.customerId,
+                eventId: input.eventId ?? null,
+                amount: input.amount,
+                method: input.paymentMethod ?? 'CASH',
+                reference: input.referenceNo ?? null,
+                purpose,
+            },
+            actor,
+            ctx,
+        );
+        const paymentId = (payment as { id?: number }).id;
+        if (paymentId) await execute('UPDATE tblFinanceTransaction SET payment_id = ? WHERE id = ?', [paymentId, id]);
     }
 
     await audit(ctx, 'FINANCE_TRANSACTION_SAVED', 'system', id, { type: input.type, amount: input.amount, category: input.category });

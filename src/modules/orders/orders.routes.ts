@@ -151,7 +151,8 @@ invoicesRouter.get(
     '/',
     validate(pageQuery, 'query'),
     asyncHandler(async (req, res) => {
-        const q = req.query as unknown as { page: number; pageSize: number; search?: string; customerId?: number };
+        const q = req.query as unknown as { page: number; pageSize: number; search?: string; customerId?: number; companyId?: number | null };
+        if (req.user?.companyId) q.companyId = req.user.companyId;
         if (!hasPermission(req.user, 'payments.view', 'orders.view')) {
             if (!req.user!.customerId) throw forbidden();
             q.customerId = req.user!.customerId;

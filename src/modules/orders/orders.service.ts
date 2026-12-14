@@ -357,9 +357,13 @@ export async function customerDownloads(customerId: number) {
 
 /* ---------------- Invoices ---------------- */
 
-export async function listInvoices(q: { page: number; pageSize: number; customerId?: number; search?: string }) {
+export async function listInvoices(q: { page: number; pageSize: number; customerId?: number; search?: string; companyId?: number | null }) {
     const where = ['1=1'];
     const params: unknown[] = [];
+    if (q.companyId) {
+        where.push('COALESCE(i.company_id, c.company_id) = ?');
+        params.push(q.companyId);
+    }
     if (q.customerId) { where.push('i.customer_id = ?'); params.push(q.customerId); }
     if (q.search) { where.push('(i.invoice_no LIKE ? OR c.name LIKE ?)'); params.push(likeTerm(q.search), likeTerm(q.search)); }
     const w = where.join(' AND ');
@@ -374,13 +378,15 @@ export async function listInvoices(q: { page: number; pageSize: number; customer
 
 export async function getInvoice(id: number, actor: AuthUser) {
     const inv = await queryOne(
-        `SELECT i.*, c.name AS customer_name, c.email AS customer_email, c.phone AS customer_phone, c.address AS customer_address, c.city AS customer_city,
+        `SELECT i.*, c.name AS customer_name, c.email AS customer_email, c.phone AS customer_phone, c.address AS customer_address, c.city AS customer_city, c.company_id AS customer_company_id,
                 p.payment_no, p.purpose, p.method, p.provider, p.provider_payment_id, p.paid_at, o.order_no, b.booking_no
            FROM tblInvoice i JOIN tblCustomer c ON c.id = i.customer_id JOIN tblPayment p ON p.id = i.payment_id
            LEFT JOIN tblOrder o ON o.id = i.order_id LEFT JOIN tblBooking b ON b.id = i.booking_id WHERE i.id = ?`,
         [id],
     );
     if (!inv) throw notFound('Invoice');
+    const invoiceCompany = Number(inv.company_id ?? inv.customer_company_id ?? 0);
+    if (actor.companyId && invoiceCompany && invoiceCompany !== actor.companyId) throw notFound('Invoice');
     if (!hasPermission(actor, 'payments.view', 'orders.view') && actor.customerId !== inv.customer_id) throw notFound('Invoice');
     return { ...inv, studio: await getSetting('studio'), taxPercent: (await getSetting('pricing')).taxPercent };
 }

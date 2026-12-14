@@ -89,13 +89,14 @@ router.post(
             transactionDate: ymd,
             orderId: z.coerce.number().int().positive().optional().nullable(),
             eventId: z.coerce.number().int().positive().optional().nullable(),
+            customerId: z.coerce.number().int().positive().optional().nullable(),
             staffId: z.coerce.number().int().positive().optional().nullable(),
             assetId: z.coerce.number().int().positive().optional().nullable(),
         }),
     ),
     asyncHandler(async (req, res) => {
         const { id, ...data } = req.body;
-        const result = await saveFinanceTransaction(id ?? null, data, auditCtx(req));
+        const result = await saveFinanceTransaction(id ?? null, data, auditCtx(req), req.user);
         if (id) {
             ok(res, result, 'Transaction updated');
         } else {
