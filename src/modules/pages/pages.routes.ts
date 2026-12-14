@@ -144,9 +144,9 @@ function companySlug(name: string) {
 }
 
 export async function sharePageCover(req: Request, res: Response) {
-    const file = await pages.coverFile(String(req.params.token ?? ''));
-    const type = file.contentType.startsWith('image/') ? file.contentType : 'image/jpeg';
-    res.setHeader('Content-Type', type);
+    const file = await pages.shareCoverFile(String(req.params.token ?? ''));
+    res.setHeader('Content-Type', 'image/jpeg');
+    res.setHeader('Content-Disposition', 'inline; filename="cover.jpg"');
     res.setHeader('Cache-Control', 'public, max-age=86400');
     res.setHeader('Content-Length', String(file.buffer.length));
     res.send(file.buffer);
@@ -163,7 +163,7 @@ export async function sharePageHtml(req: Request, res: Response) {
     const pageTitle = row.title.replaceAll('@clientName', name);
     const previewTitle = escapeHtml(company);
     const previewDescription = escapeHtml(pageTitle.slice(0, 180));
-    const coverPath = brand ? `/p/${encodeURIComponent(brand)}/${encodeURIComponent(token)}/cover` : `/p/${encodeURIComponent(token)}/cover`;
+    const coverPath = brand ? `/p/${encodeURIComponent(brand)}/${encodeURIComponent(token)}/cover.jpg` : `/p/${encodeURIComponent(token)}/cover.jpg`;
     const cover = new URL(coverPath, config.BACKEND_URL);
     const sharePath = brand ? `/p/${encodeURIComponent(brand)}/${encodeURIComponent(token)}` : `/p/${encodeURIComponent(token)}`;
     const next = new URL(sharePath, config.FRONTEND_URL);

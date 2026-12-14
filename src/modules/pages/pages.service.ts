@@ -381,6 +381,27 @@ export async function coverFile(token: string) {
     return { buffer: await storage.get(image.key), contentType: contentTypeFor(image.key), name: image.name };
 }
 
+/** WhatsApp/Facebook drop OG images over ~300KB and often ignore URLs without a .jpg extension. */
+export async function shareCoverFile(token: string) {
+    const file = await coverFile(token);
+    const sharp = (await import('sharp')).default;
+    let quality = 72;
+    let buffer = await sharp(file.buffer, { failOn: 'error' })
+        .rotate()
+        .resize(1200, 630, { fit: 'cover', position: 'attention' })
+        .jpeg({ quality, mozjpeg: true })
+        .toBuffer();
+    while (buffer.length > 280_000 && quality > 40) {
+        quality -= 8;
+        buffer = await sharp(file.buffer, { failOn: 'error' })
+            .rotate()
+            .resize(1200, 630, { fit: 'cover', position: 'attention' })
+            .jpeg({ quality, mozjpeg: true })
+            .toBuffer();
+    }
+    return { buffer, contentType: 'image/jpeg' as const, name: 'cover.jpg' };
+}
+
 export async function openPublicPage(token: string, clientLabel: string | null, meta: { ip: string; userAgent: string }) {
     await ensureSchema();
     const row = await queryOne<PageRow>(

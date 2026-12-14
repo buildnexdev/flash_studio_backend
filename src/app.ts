@@ -180,6 +180,8 @@ export function createApp() {
             next(error);
         }
     };
+    app.get('/p/:studio/:token/cover.jpg', sendCover);
+    app.get('/p/:token/cover.jpg', sendCover);
     app.get('/p/:studio/:token/cover', sendCover);
     app.get('/p/:token/cover', sendCover);
     app.get('/p/:studio/:slug/:token', sendSharePage);
