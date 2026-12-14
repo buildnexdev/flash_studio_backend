@@ -29,6 +29,10 @@ interface PageRow {
     map_query: string | null;
     share_message: string | null;
     token: string;
+    customer_id: number | null;
+    event_id: number | null;
+    customer_name?: string | null;
+    event_title?: string | null;
     created_at: Date;
     updated_at: Date;
 }
@@ -46,6 +50,8 @@ export interface PageInput {
     shareMessage?: string | null;
     keepKeys?: string[];
     order?: string[];
+    customerId?: number | null;
+    eventId?: number | null;
 }
 
 let schemaReady: Promise<void> | null = null;
@@ -76,6 +82,14 @@ function ensureSchema() {
             UNIQUE KEY uq_trackable_token (token),
             KEY idx_trackable_company (company_id)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
+        for (const sql of [
+            'ALTER TABLE tblTrackablePage ADD COLUMN customer_id BIGINT UNSIGNED NULL',
+            'ALTER TABLE tblTrackablePage ADD COLUMN event_id BIGINT UNSIGNED NULL',
+        ]) {
+            await execute(sql).catch((error: { errno?: number }) => {
+                if (error.errno !== 1060) throw error;
+            });
+        }
         await execute(`CREATE TABLE IF NOT EXISTS tblTrackablePageView (
             id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
             page_id BIGINT UNSIGNED NOT NULL,
@@ -133,6 +147,10 @@ async function present(row: PageRow, withStats = false) {
         mapQuery: row.map_query,
         shareMessage: row.share_message,
         token: row.token,
+        customerId: row.customer_id,
+        eventId: row.event_id,
+        customerName: row.customer_name ?? null,
+        eventTitle: row.event_title ?? null,
         createdAt: row.created_at,
         stats,
     };
@@ -159,7 +177,12 @@ async function viewStats(pageId: number) {
 export async function listPages(companyId?: number | null) {
     await ensureSchema();
     const rows = await query<PageRow>(
-        `SELECT * FROM tblTrackablePage ${companyId ? 'WHERE company_id = ?' : ''} ORDER BY updated_at DESC`,
+        `SELECT p.*, c.name AS customer_name, e.title AS event_title
+           FROM tblTrackablePage p
+           LEFT JOIN tblCustomer c ON c.id = p.customer_id
+           LEFT JOIN tblEvent e ON e.id = p.event_id
+          ${companyId ? 'WHERE p.company_id = ?' : ''}
+          ORDER BY p.updated_at DESC`,
         companyId ? [companyId] : [],
     );
     return Promise.all(rows.map((row) => present(row, true)));
@@ -168,7 +191,11 @@ export async function listPages(companyId?: number | null) {
 export async function getPage(id: number, companyId?: number | null) {
     await ensureSchema();
     const row = await queryOne<PageRow>(
-        `SELECT * FROM tblTrackablePage WHERE id = ? ${companyId ? 'AND company_id = ?' : ''}`,
+        `SELECT p.*, c.name AS customer_name, e.title AS event_title
+           FROM tblTrackablePage p
+           LEFT JOIN tblCustomer c ON c.id = p.customer_id
+           LEFT JOIN tblEvent e ON e.id = p.event_id
+          WHERE p.id = ? ${companyId ? 'AND p.company_id = ?' : ''}`,
         companyId ? [id, companyId] : [id],
     );
     if (!row) throw notFound('Page');
@@ -196,8 +223,8 @@ export async function createPage(
     const message = input.shareMessage?.trim() || `Hi @clientName, please have a look at ${input.title.trim()}.\n{link}`;
     const result = await execute(
         `INSERT INTO tblTrackablePage
-            (company_id, created_by, kind, title, description, images_json, cover_index, website_url, website_icon, attachment_key, attachment_name, attachment_icon, youtube_url, map_query, share_message, token)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            (company_id, created_by, kind, title, description, images_json, cover_index, website_url, website_icon, attachment_key, attachment_name, attachment_icon, youtube_url, map_query, share_message, token, customer_id, event_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
             actor.companyId,
             actor.id,
@@ -215,6 +242,8 @@ export async function createPage(
             input.mapQuery?.trim() || null,
             message,
             token,
+            input.customerId ?? null,
+            input.eventId ?? null,
         ],
     );
     return getPage(result.insertId, actor.companyId);
@@ -274,7 +303,8 @@ export async function updatePage(
     const coverIndex = Math.min(Math.max(input.coverIndex ?? row.cover_index, 0), Math.max(images.length - 1, 0));
     await execute(
         `UPDATE tblTrackablePage SET title = ?, description = ?, images_json = ?, cover_index = ?, website_url = ?, website_icon = ?,
-            attachment_key = ?, attachment_name = ?, attachment_icon = ?, youtube_url = ?, map_query = ?, share_message = COALESCE(?, share_message)
+            attachment_key = ?, attachment_name = ?, attachment_icon = ?, youtube_url = ?, map_query = ?, share_message = COALESCE(?, share_message),
+            customer_id = ?, event_id = ?
          WHERE id = ?`,
         [
             input.title.trim(),
@@ -289,6 +319,8 @@ export async function updatePage(
             input.youtubeUrl?.trim() || null,
             input.mapQuery?.trim() || null,
             input.shareMessage?.trim() || null,
+            input.customerId !== undefined ? input.customerId : row.customer_id,
+            input.eventId !== undefined ? input.eventId : row.event_id,
             id,
         ],
     );
@@ -311,6 +343,20 @@ export async function removePage(id: number, companyId?: number | null) {
     if (row.attachment_key) await storage.delete(row.attachment_key).catch(() => undefined);
     await execute('DELETE FROM tblTrackablePageView WHERE page_id = ?', [id]);
     await execute('DELETE FROM tblTrackablePage WHERE id = ?', [id]);
+}
+
+export async function listPagesForCustomer(customerId: number) {
+    await ensureSchema();
+    const rows = await query<PageRow>(
+        `SELECT p.*, c.name AS customer_name, e.title AS event_title
+           FROM tblTrackablePage p
+           LEFT JOIN tblCustomer c ON c.id = p.customer_id
+           LEFT JOIN tblEvent e ON e.id = p.event_id
+          WHERE p.customer_id = ?
+          ORDER BY p.updated_at DESC`,
+        [customerId],
+    );
+    return Promise.all(rows.map((row) => present(row, true)));
 }
 
 export async function loadPageRow(token: string) {

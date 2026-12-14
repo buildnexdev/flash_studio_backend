@@ -20,9 +20,33 @@ export interface CustomerInput {
     state?: string | null;
     pincode?: string | null;
     notes?: string | null;
+    pipelineStatus?: 'FOLLOW_UP' | 'QUOTATION_REJECTED' | 'COMPLETED';
+    followUpStatus?: 'PENDING' | 'SCHEDULED' | 'DONE';
+    nextFollowUpAt?: string | null;
+}
+
+let crmReady: Promise<void> | null = null;
+
+export function ensureCustomerCrm() {
+    crmReady ??= (async () => {
+        for (const sql of [
+            "ALTER TABLE tblCustomer ADD COLUMN pipeline_status VARCHAR(40) NOT NULL DEFAULT 'FOLLOW_UP'",
+            "ALTER TABLE tblCustomer ADD COLUMN follow_up_status VARCHAR(40) NOT NULL DEFAULT 'PENDING'",
+            'ALTER TABLE tblCustomer ADD COLUMN next_follow_up_at DATE NULL',
+        ]) {
+            await execute(sql).catch((error: { errno?: number }) => {
+                if (error.errno !== 1060) throw error;
+            });
+        }
+    })().catch((error) => {
+        crmReady = null;
+        throw error;
+    });
+    return crmReady;
 }
 
 export async function listCustomers(q: PageQuery, companyId?: number | null) {
+    await ensureCustomerCrm();
     const where = ['c.deleted_at IS NULL'];
     const params: unknown[] = [];
     if (companyId) {
@@ -38,6 +62,7 @@ export async function listCustomers(q: PageQuery, companyId?: number | null) {
     const total = (await queryOne<{ n: number }>(`SELECT COUNT(*) AS n FROM tblCustomer c WHERE ${w}`, params))?.n ?? 0;
     const items = await query(
         `SELECT c.id, c.company_id, c.name, c.email, c.phone, c.city, c.source, c.user_id, c.created_at,
+                c.pipeline_status, c.follow_up_status, c.next_follow_up_at,
                 (SELECT COUNT(*) FROM tblBooking b WHERE b.customer_id = c.id AND b.deleted_at IS NULL) AS bookings,
                 (SELECT COUNT(*) FROM tblEvent e WHERE e.customer_id = c.id AND e.deleted_at IS NULL) AS events,
                 (SELECT COALESCE(SUM(p.amount - p.refunded_amount), 0) FROM tblPayment p WHERE p.customer_id = c.id AND p.status IN ('SUCCESS','REFUNDED')) AS lifetime_value
@@ -49,25 +74,35 @@ export async function listCustomers(q: PageQuery, companyId?: number | null) {
     return paged(items, total, q);
 }
 
-export async function getCustomer(id: number, companyId?: number | null): Promise<Row & { bookings: Row[]; events: Row[]; orders: Row[]; payments: Row[]; photo_url: string | null }> {
+export async function getCustomer(id: number, companyId?: number | null): Promise<Row & { bookings: Row[]; events: Row[]; orders: Row[]; payments: Row[]; pages: Row[]; photo_url: string | null }> {
+    await ensureCustomerCrm();
     const c = await queryOne('SELECT * FROM tblCustomer WHERE id = ? AND deleted_at IS NULL', [id]);
     if (!c) throw notFound('Customer');
     if (companyId && c.company_id && c.company_id !== companyId) throw notFound('Customer');
-    const [bookings, events, orders, payments] = await Promise.all([
+    const [bookings, events, orders, payments, pages] = await Promise.all([
         query('SELECT id, booking_no, event_type, event_date, status, total_amount, paid_amount, created_at FROM tblBooking WHERE customer_id = ? AND deleted_at IS NULL ORDER BY id DESC LIMIT 50', [id]),
         query('SELECT id, event_code, title, event_type, event_date, status FROM tblEvent WHERE customer_id = ? AND deleted_at IS NULL ORDER BY event_date DESC LIMIT 50', [id]),
         query('SELECT id, order_no, type, status, total, created_at FROM tblOrder WHERE customer_id = ? AND deleted_at IS NULL ORDER BY id DESC LIMIT 50', [id]),
         query('SELECT id, payment_no, purpose, amount, status, method, paid_at, created_at FROM tblPayment WHERE customer_id = ? ORDER BY id DESC LIMIT 50', [id]),
+        query(
+            `SELECT p.id, p.title, p.token, p.event_id, e.title AS event_title, p.updated_at
+             FROM tblTrackablePage p
+             LEFT JOIN tblEvent e ON e.id = p.event_id
+             WHERE p.customer_id = ?
+             ORDER BY p.updated_at DESC LIMIT 50`,
+            [id],
+        ).catch(() => []),
     ]);
     const photoKey = c.photo_key ? String(c.photo_key) : null;
     const photo_url = photoKey ? await storage.signedUrl(photoKey) : null;
     const { photo_key: _pk, ...rest } = c;
     void _pk;
-    return { ...rest, photo_url, bookings, events, orders, payments } as Row & {
+    return { ...rest, photo_url, bookings, events, orders, payments, pages } as Row & {
         bookings: Row[];
         events: Row[];
         orders: Row[];
         payments: Row[];
+        pages: Row[];
         photo_url: string | null;
     };
 }
@@ -116,6 +151,7 @@ export async function findOrCreateCustomer(input: CustomerInput & { source?: str
 }
 
 export async function createCustomer(input: CustomerInput, ctx: AuditContext, companyId?: number | null) {
+    await ensureCustomerCrm();
     const targetCompanyId = companyId ?? input.companyId ?? ctx.companyId ?? await primaryCompanyId();
     if (input.email || input.phone) {
         const dup = await queryOne('SELECT id FROM tblCustomer WHERE deleted_at IS NULL AND (? IS NULL OR company_id = ?) AND ((? IS NOT NULL AND email = ?) OR (? IS NOT NULL AND phone = ?))', [targetCompanyId, targetCompanyId, input.email ?? null, input.email ?? null, input.phone ?? null, input.phone ?? null]);
@@ -140,8 +176,8 @@ export async function createCustomer(input: CustomerInput, ctx: AuditContext, co
     
     const email = input.email?.toLowerCase() ?? null;
     const res = await execute(
-        'INSERT INTO tblCustomer (company_id, name, email, phone, address, city, state, pincode, notes, source, user_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-        [targetCompanyId, input.name, email, input.phone ?? null, input.address ?? null, input.city ?? null, input.state ?? null, input.pincode ?? null, input.notes ?? null, 'ADMIN', userId]
+        'INSERT INTO tblCustomer (company_id, name, email, phone, address, city, state, pincode, notes, source, user_id, pipeline_status, follow_up_status, next_follow_up_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        [targetCompanyId, input.name, email, input.phone ?? null, input.address ?? null, input.city ?? null, input.state ?? null, input.pincode ?? null, input.notes ?? null, 'ADMIN', userId, input.pipelineStatus ?? 'FOLLOW_UP', input.followUpStatus ?? (input.nextFollowUpAt ? 'SCHEDULED' : 'PENDING'), input.nextFollowUpAt ?? null]
     );
     const id = res.insertId;
     
@@ -150,6 +186,7 @@ export async function createCustomer(input: CustomerInput, ctx: AuditContext, co
 }
 
 export async function updateCustomer(id: number, input: CustomerInput, ctx: AuditContext, companyId?: number | null) {
+    await ensureCustomerCrm();
     const current = await getCustomer(id, companyId);
     const targetCompanyId = companyId ?? current.company_id ?? ctx.companyId ?? await primaryCompanyId();
     const dup = await queryOne('SELECT id FROM tblCustomer WHERE deleted_at IS NULL AND id <> ? AND (? IS NULL OR company_id = ?) AND ((? IS NOT NULL AND email = ?) OR (? IS NOT NULL AND phone = ?))', [id, targetCompanyId, targetCompanyId, input.email ?? null, input.email ?? null, input.phone ?? null, input.phone ?? null]);
@@ -178,7 +215,7 @@ export async function updateCustomer(id: number, input: CustomerInput, ctx: Audi
         await execute('UPDATE tblUser SET name = ?, email = ?, phone = ? WHERE id = ?', [input.name, input.email, input.phone ?? null, userId]);
     }
     
-    await execute('UPDATE tblCustomer SET name = ?, email = ?, phone = ?, address = ?, city = ?, state = ?, pincode = ?, notes = ?, user_id = ? WHERE id = ? AND (? IS NULL OR company_id = ?)', [
+    await execute('UPDATE tblCustomer SET name = ?, email = ?, phone = ?, address = ?, city = ?, state = ?, pincode = ?, notes = ?, user_id = ?, pipeline_status = ?, follow_up_status = ?, next_follow_up_at = ? WHERE id = ? AND (? IS NULL OR company_id = ?)', [
         input.name,
         input.email?.toLowerCase() ?? null,
         input.phone ?? null,
@@ -188,6 +225,9 @@ export async function updateCustomer(id: number, input: CustomerInput, ctx: Audi
         input.pincode ?? null,
         input.notes ?? null,
         userId,
+        input.pipelineStatus ?? current.pipeline_status ?? 'FOLLOW_UP',
+        input.followUpStatus ?? current.follow_up_status ?? 'PENDING',
+        input.nextFollowUpAt === undefined ? (current.next_follow_up_at ?? null) : input.nextFollowUpAt,
         id,
         targetCompanyId,
         targetCompanyId,

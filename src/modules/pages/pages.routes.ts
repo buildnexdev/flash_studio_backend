@@ -2,7 +2,9 @@ import { Router, type Request, type Response } from 'express';
 import multer from 'multer';
 import { z } from 'zod';
 import { config } from '../../config/env.js';
+import { currentStudioSlug, queryOne } from '../../db/pool.js';
 import { authenticate, requirePermission } from '../../middleware/auth.js';
+import { getSetting } from '../settings/settings.service.js';
 import { validate } from '../../middleware/validate.js';
 import { asyncHandler, clientIp, created, ok, userAgent } from '../../utils/http.js';
 import { badRequest } from '../../utils/errors.js';
@@ -26,6 +28,8 @@ const payloadSchema = z.object({
     youtubeUrl: z.string().trim().max(500).optional().nullable(),
     mapQuery: z.string().trim().max(300).optional().nullable(),
     shareMessage: z.string().trim().max(2000).optional().nullable(),
+    customerId: z.preprocess((value) => (value === '' || value === undefined ? null : value), z.number().int().positive().nullable().optional()),
+    eventId: z.preprocess((value) => (value === '' || value === undefined ? null : value), z.number().int().positive().nullable().optional()),
 });
 
 export const trackablePageRoutes = Router();
@@ -107,43 +111,59 @@ publicTrackablePageRoutes.get('/:token', asyncHandler(async (req, res) => {
 const escapeHtml = (value: string) =>
     value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
+async function companyLabel(slug: string) {
+    try {
+        const studio = await getSetting('studio');
+        if (studio.name?.trim()) return studio.name.trim();
+    } catch {
+        // Tenant settings may be missing on a brand-new studio.
+    }
+    const row = await queryOne<{ name: string }>('SELECT name FROM tblCompany ORDER BY is_primary DESC, id ASC LIMIT 1');
+    if (row?.name?.trim()) return row.name.trim();
+    return slug.replace(/[-_]+/g, ' ').replace(/\b\w/g, (letter) => letter.toUpperCase()) || 'Studio';
+}
+
 export async function sharePageHtml(req: Request, res: Response) {
     const token = String(req.params.token ?? '');
     const row = await pages.loadPageRow(token);
-    const studio = typeof req.query.studio === 'string' ? req.query.studio : '';
+    const studio = String(req.params.studio || req.query.studio || currentStudioSlug() || '').trim();
     const client = typeof req.query.client === 'string' ? req.query.client : '';
-    const title = escapeHtml(row.title.replaceAll('@clientName', client.trim() || 'there'));
-    const description = escapeHtml((row.description ?? 'Open this page to see photos and details.').replaceAll('@clientName', client.trim() || 'there').slice(0, 180));
+    const name = client.trim() || 'there';
+    const company = await companyLabel(studio);
+    const pageTitle = row.title.replaceAll('@clientName', name);
+    const previewTitle = escapeHtml(company);
+    const previewDescription = escapeHtml((row.description?.replaceAll('@clientName', name) || pageTitle).slice(0, 180));
     const cover = new URL(`/api/public/pages/${encodeURIComponent(token)}/cover`, config.BACKEND_URL);
     if (studio) cover.searchParams.set('studio', studio);
-    const next = new URL(`/p/${encodeURIComponent(token)}`, config.FRONTEND_URL);
-    if (studio) next.searchParams.set('studio', studio);
+    const next = new URL(studio ? `/p/${encodeURIComponent(studio)}/${encodeURIComponent(token)}` : `/p/${encodeURIComponent(token)}`, config.FRONTEND_URL);
     if (client) next.searchParams.set('client', client);
     const image = escapeHtml(cover.toString());
-    const canonical = escapeHtml(`${config.BACKEND_URL}${req.originalUrl}`);
+    const sharePath = studio ? `/p/${encodeURIComponent(studio)}/${encodeURIComponent(token)}` : `/p/${encodeURIComponent(token)}`;
+    const canonical = escapeHtml(`${config.BACKEND_URL}${sharePath}${client ? `?client=${encodeURIComponent(client)}` : ''}`);
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
     res.setHeader('Cache-Control', 'no-store');
     res.send(`<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <title>${title}</title>
-  <meta name="description" content="${description}">
+  <title>${previewTitle}</title>
+  <meta name="description" content="${previewDescription}">
   <meta property="og:type" content="website">
-  <meta property="og:title" content="${title}">
-  <meta property="og:description" content="${description}">
+  <meta property="og:site_name" content="${previewTitle}">
+  <meta property="og:title" content="${previewTitle}">
+  <meta property="og:description" content="${previewDescription}">
   <meta property="og:image" content="${image}">
-  <meta property="og:image:alt" content="${title}">
+  <meta property="og:image:alt" content="${escapeHtml(pageTitle)}">
   <meta property="og:url" content="${canonical}">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="${title}">
-  <meta name="twitter:description" content="${description}">
+  <meta name="twitter:title" content="${previewTitle}">
+  <meta name="twitter:description" content="${previewDescription}">
   <meta name="twitter:image" content="${image}">
   <link rel="image_src" href="${image}">
   <meta http-equiv="refresh" content="0;url=${escapeHtml(next.toString())}">
 </head>
 <body>
-  <p>Opening <a href="${escapeHtml(next.toString())}">${title}</a>…</p>
+  <p>Opening <a href="${escapeHtml(next.toString())}">${previewTitle}</a>…</p>
   <script>location.replace(${JSON.stringify(next.toString())})</script>
 </body>
 </html>`);

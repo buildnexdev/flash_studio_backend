@@ -4,7 +4,7 @@
 import compression from 'compression';
 import cookieParser from 'cookie-parser';
 import cors from 'cors';
-import express, { type Request } from 'express';
+import express, { type NextFunction, type Request, type Response } from 'express';
 import path from 'node:path';
 import helmet from 'helmet';
 import { config } from './config/env.js';
@@ -56,8 +56,8 @@ function isOriginAllowed(origin: string | undefined): boolean {
         }
     }
 
-    // Always allow localhost / loopback on any port
-    if (/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(cleanOrigin)) return true;
+    // Always allow localhost / loopback on any port, plus Capacitor / Ionic WebViews
+    if (/^(https?|capacitor|ionic):\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(cleanOrigin)) return true;
 
     // Always allow Vercel previews and deployments (*.vercel.app)
     if (/^https:\/\/[a-z0-9-]+(\.vercel\.app)$/.test(cleanOrigin)) return true;
@@ -166,13 +166,15 @@ export function createApp() {
     });
 
     app.use(bindTenant);
-    app.get('/p/:token', async (req, res, next) => {
+    const sendSharePage = async (req: Request, res: Response, next: NextFunction) => {
         try {
             await sharePageHtml(req, res);
         } catch (error) {
             next(error);
         }
-    });
+    };
+    app.get('/p/:studio/:token', sendSharePage);
+    app.get('/p/:token', sendSharePage);
     app.use('/api/files', fileRoutes);
     app.use('/api', apiLimiter);
 

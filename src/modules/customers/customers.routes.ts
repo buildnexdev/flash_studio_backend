@@ -13,16 +13,21 @@ import { email, idParam, optionalText, phone } from '../../utils/schemas.js';
 import { auditCtx } from '../audit/audit.service.js';
 import * as customers from './customers.service.js';
 
+const emptyToNull = (value: unknown) => (typeof value === 'string' && value.trim() === '' ? null : value);
+
 export const customerBody = z.object({
     name: z.string().trim().min(2).max(120),
-    email,
-    phone,
+    email: z.preprocess(emptyToNull, email.nullable().optional()),
+    phone: z.preprocess(emptyToNull, phone.nullable().optional()),
     password: z.string().optional(),
     address: optionalText(255),
     city: optionalText(80),
     state: optionalText(80),
     pincode: optionalText(12),
     notes: optionalText(2000),
+    pipelineStatus: z.enum(['FOLLOW_UP', 'QUOTATION_REJECTED', 'COMPLETED']).optional(),
+    followUpStatus: z.enum(['PENDING', 'SCHEDULED', 'DONE']).optional(),
+    nextFollowUpAt: z.preprocess(emptyToNull, z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional()),
 });
 
 const router = Router();

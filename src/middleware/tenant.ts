@@ -31,6 +31,8 @@ function slugFromRequest(req: Request): string | null {
     if (typeof cookie === 'string' && cookie.trim()) return cookie.trim().toLowerCase();
     const query = req.query.studio;
     if (typeof query === 'string' && query.trim()) return query.trim().toLowerCase();
+    const parts = req.path.split('/').filter(Boolean);
+    if (parts[0] === 'p' && parts.length >= 3 && parts[1]) return parts[1].trim().toLowerCase();
     return null;
 }
 
