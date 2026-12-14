@@ -94,7 +94,7 @@ router.post(
         z.object({
             code: z.string().trim().min(2).max(40),
             name: z.string().trim().min(2).max(80),
-            description: optionalText,
+            description: optionalText(255),
             permissions: z.array(z.string()).optional(),
         }),
     ),

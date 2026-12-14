@@ -34,12 +34,17 @@ export async function listUsers(f: UserFilter) {
     }
     if (f.status) { where.push('u.status = ?'); params.push(f.status); }
     if (f.role) { where.push('EXISTS (SELECT 1 FROM tblUserRole ur JOIN tblRole r ON r.id = ur.role_id WHERE ur.user_id = u.id AND r.code = ?)'); params.push(f.role); }
-    if (f.staffOnly) { where.push("EXISTS (SELECT 1 FROM tblUserRole ur JOIN tblRole r ON r.id = ur.role_id WHERE ur.user_id = u.id AND r.code <> 'CUSTOMER')"); }
+    if (f.staffOnly) {
+        where.push(`(
+            EXISTS (SELECT 1 FROM tblUserRole ur JOIN tblRole r ON r.id = ur.role_id WHERE ur.user_id = u.id AND r.code <> 'CUSTOMER')
+            OR EXISTS (SELECT 1 FROM tblRole r WHERE r.id = u.role_id AND r.code <> 'CUSTOMER')
+        )`);
+    }
     if (f.companyId) { where.push('u.company_id = ?'); params.push(f.companyId); }
     const w = where.join(' AND ');
     const total = (await queryOne<{ n: number }>(`SELECT COUNT(*) AS n FROM tblUser u WHERE ${w}`, params))?.n ?? 0;
     const items = await query(
-        `SELECT u.id, u.company_id, u.role_id, u.name, u.email, u.phone, u.status, u.last_login_at, u.created_at,
+        `SELECT u.id AS id, u.company_id, u.role_id, u.name, u.email, u.phone, u.status, u.last_login_at, u.created_at,
                 (SELECT GROUP_CONCAT(r.code ORDER BY r.id) FROM tblUserRole ur JOIN tblRole r ON r.id = ur.role_id WHERE ur.user_id = u.id) AS roles,
                 s.designation, s.department, p.camera_gear, p.specialties AS photographer_specialties, e.software,
                 COALESCE(IF(JSON_VALID(u.staff_profile), NULLIF(JSON_UNQUOTE(JSON_EXTRACT(u.staff_profile, '$.personal.joinedOn')), 'null'), NULL), DATE_FORMAT(s.joined_on, '%Y-%m-%d')) AS joined_on,
@@ -146,8 +151,11 @@ async function syncProfiles(conn: Parameters<Parameters<typeof withTransaction>[
 
 async function setRoles(conn: Parameters<Parameters<typeof withTransaction>[0]>[0], userId: number, roles: RoleCode[]) {
     await execute('DELETE FROM tblUserRole WHERE user_id = ?', [userId], conn);
-    const ids = await query<{ id: number }>('SELECT id FROM tblRole WHERE code IN (?)', [roles], conn);
-    for (const r of ids) await execute('INSERT INTO tblUserRole (user_id, role_id) VALUES (?, ?)', [userId, r.id], conn);
+    for (const code of roles) {
+        const r = await queryOne<{ id: number }>('SELECT id FROM tblRole WHERE code = ?', [code], conn);
+        if (!r) continue;
+        await execute('INSERT INTO tblUserRole (user_id, role_id) VALUES (?, ?)', [userId, r.id], conn);
+    }
     const primary = await queryOne<{ id: number }>('SELECT id FROM tblRole WHERE code = ?', [roles[0]], conn);
     if (primary) await execute('UPDATE tblUser SET role_id = ? WHERE id = ?', [primary.id, userId], conn);
 }
@@ -159,7 +167,7 @@ export async function createUser(input: StaffInput, actorRoles: RoleCode[], ctx:
     if (dup) throw conflict('A user with this email or phone already exists.');
     const hash = await hashPassword(input.password);
     const id = await withTransaction(async (conn) => {
-        const companyId = await primaryCompanyId(conn);
+        const companyId = ctx.companyId ?? (await primaryCompanyId(conn));
         const primaryRole = await queryOne<{ id: number }>('SELECT id FROM tblRole WHERE code = ?', [input.roles[0]], conn);
         if (!primaryRole) throw badRequest('A role is required.');
         const res = await execute(

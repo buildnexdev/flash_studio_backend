@@ -23,9 +23,12 @@ export async function listStaffForPayroll(companyId?: number | null) {
     const where: string[] = [
         'u.deleted_at IS NULL',
         "u.status = 'ACTIVE'",
-        `EXISTS (
-            SELECT 1 FROM tblUserRole ur JOIN tblRole r ON r.id = ur.role_id
-             WHERE ur.user_id = u.id AND r.code <> 'CUSTOMER'
+        `(
+            EXISTS (
+                SELECT 1 FROM tblUserRole ur JOIN tblRole r ON r.id = ur.role_id
+                 WHERE ur.user_id = u.id AND r.code <> 'CUSTOMER'
+            )
+            OR EXISTS (SELECT 1 FROM tblRole r WHERE r.id = u.role_id AND r.code <> 'CUSTOMER')
         )`,
     ];
     const params: unknown[] = [];
@@ -34,7 +37,7 @@ export async function listStaffForPayroll(companyId?: number | null) {
         params.push(companyId);
     }
     return query(
-        `SELECT u.id, u.name, u.email, u.phone, u.status,
+        `SELECT u.id AS id, u.name, u.email, u.phone, u.status,
                 (SELECT GROUP_CONCAT(r.code ORDER BY r.id) FROM tblUserRole ur JOIN tblRole r ON r.id = ur.role_id WHERE ur.user_id = u.id) AS role,
                 s.designation, s.department,
                 COALESCE(s.monthly_salary, 0) AS monthly_salary,

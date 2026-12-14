@@ -55,9 +55,9 @@ router.get(
             startDate: ymd.optional(),
             endDate: ymd.optional(),
             type: z.enum(['INCOME', 'EXPENSE']).optional(),
-            category: optionalText,
-            paymentMethod: optionalText,
-            search: optionalText,
+            category: optionalText(80),
+            paymentMethod: optionalText(40),
+            search: optionalText(120),
         }),
         'query',
     ),
@@ -78,7 +78,13 @@ router.post(
             category: z.string().trim().min(1, 'Category is required').max(60),
             amount: z.coerce.number().int().positive('Amount must be greater than zero'),
             paymentMethod: z.string().trim().max(40).optional().default('CASH'),
-            referenceNo: optionalText,
+            referenceNo: z
+                .string()
+                .trim()
+                .max(80)
+                .optional()
+                .nullable()
+                .transform((v) => (v ? v : null)),
             description: z.string().trim().min(1, 'Description / note is required').max(1000),
             transactionDate: ymd,
             orderId: z.coerce.number().int().positive().optional().nullable(),
