@@ -66,40 +66,30 @@ export async function listPayroll(options: { periodMonth?: string; status?: stri
         params.push(options.status);
     }
     if (options.companyId) {
-        where.push('pe.company_id = ?');
+        where.push('u.company_id = ?');
         params.push(options.companyId);
     }
     const sqlWhere = where.length ? `WHERE ${where.join(' AND ')}` : '';
+    const from = `FROM tblPayrollEntry pe
+           JOIN tblUser u ON u.id = pe.staff_user_id
+           LEFT JOIN tblStaff s ON s.user_id = u.id`;
     const rows = await query(
         `SELECT pe.*, u.name AS staff_name, u.email AS staff_email,
                 (SELECT GROUP_CONCAT(r.code ORDER BY r.id) FROM tblUserRole ur JOIN tblRole r ON r.id = ur.role_id WHERE ur.user_id = u.id) AS staff_role,
                 s.designation, s.department
-           FROM tblPayrollEntry pe
-           JOIN tblUser u ON u.id = pe.staff_user_id
-           LEFT JOIN tblStaff s ON s.user_id = u.id
+           ${from}
            ${sqlWhere}
           ORDER BY pe.period_month DESC, pe.id DESC`,
         params,
     );
-    const sumWhere: string[] = [];
-    const sumParams: unknown[] = [];
-    if (options.periodMonth) {
-        sumWhere.push('period_month = ?');
-        sumParams.push(options.periodMonth);
-    }
-    if (options.companyId) {
-        sumWhere.push('company_id = ?');
-        sumParams.push(options.companyId);
-    }
-    const sumSqlWhere = sumWhere.length ? `WHERE ${sumWhere.join(' AND ')}` : '';
     const summary = await queryOne<{ draft: number; paid: number; total_paid: number }>(
         `SELECT
-            COALESCE(SUM(CASE WHEN status = 'DRAFT' THEN amount ELSE 0 END), 0) AS draft,
-            COALESCE(SUM(CASE WHEN status = 'PAID' THEN amount ELSE 0 END), 0) AS paid,
-            COALESCE(SUM(CASE WHEN status = 'PAID' THEN amount ELSE 0 END), 0) AS total_paid
-           FROM tblPayrollEntry
-           ${sumSqlWhere}`,
-        sumParams,
+            COALESCE(SUM(CASE WHEN pe.status = 'DRAFT' THEN pe.amount ELSE 0 END), 0) AS draft,
+            COALESCE(SUM(CASE WHEN pe.status = 'PAID' THEN pe.amount ELSE 0 END), 0) AS paid,
+            COALESCE(SUM(CASE WHEN pe.status = 'PAID' THEN pe.amount ELSE 0 END), 0) AS total_paid
+           ${from}
+           ${sqlWhere}`,
+        params,
     );
     return { items: rows, summary: { draft: Number(summary?.draft ?? 0), paid: Number(summary?.paid ?? 0), totalPaid: Number(summary?.total_paid ?? 0) } };
 }
@@ -203,7 +193,7 @@ export async function listEventShares(periodMonth?: string, eventId?: number, co
         params.push(eventId);
     }
     if (companyId) {
-        where.push('e.company_id = ?');
+        where.push('c.company_id = ?');
         params.push(companyId);
     }
     return query(
@@ -225,6 +215,7 @@ export async function listEventShares(periodMonth?: string, eventId?: number, co
                 END AS estimated_pay
            FROM tblEventStaff es
            JOIN tblEvent e ON e.id = es.event_id
+           JOIN tblCustomer c ON c.id = e.customer_id
            JOIN tblUser u ON u.id = es.user_id
            LEFT JOIN tblBooking b ON b.id = e.booking_id
            LEFT JOIN tblPhotographer p ON p.user_id = u.id
@@ -240,7 +231,7 @@ export async function listEarnings(periodMonth: string, companyId?: number | nul
     const where: string[] = ['se.period_month = ?'];
     const params: unknown[] = [periodMonth];
     if (companyId) {
-        where.push('se.company_id = ?');
+        where.push('u.company_id = ?');
         params.push(companyId);
     }
     return query(
@@ -369,7 +360,7 @@ export async function updateEventShare(
     ctx: AuditContext,
 ) {
     const row = await queryOne<{ id: number; event_id: number }>(
-        `SELECT es.id, es.event_id FROM tblEventStaff es JOIN tblEvent e ON e.id = es.event_id WHERE es.id = ? ${ctx.companyId ? 'AND e.company_id = ?' : ''}`,
+        `SELECT es.id, es.event_id FROM tblEventStaff es JOIN tblEvent e ON e.id = es.event_id JOIN tblCustomer c ON c.id = e.customer_id WHERE es.id = ? ${ctx.companyId ? 'AND c.company_id = ?' : ''}`,
         ctx.companyId ? [assignmentId, ctx.companyId] : [assignmentId],
     );
     if (!row) throw notFound('Assignment');

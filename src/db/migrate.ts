@@ -112,8 +112,9 @@ export async function runMigrations(options: { reset?: boolean; log?: boolean; d
                         skipRest = true;
                         continue;
                     }
-                    // Duplicate column, duplicate key, or table left behind by a failed attempt
+                    // Duplicate column/key/table, or MySQL rejecting INDEX IF NOT EXISTS (1064)
                     if (code === 1050 || code === 1060 || code === 1061 || code === 1022 || code === 1062 || code === 1826) continue;
+                    if (code === 1064 && /IF NOT EXISTS/i.test(statement)) continue;
                     throw err;
                 }
             }
