@@ -97,32 +97,40 @@ export function createApp() {
             crossOriginResourcePolicy: { policy: 'cross-origin' },
         }),
     );
-    app.use(
-        cors({
-            origin: (origin, cb) => {
-                if (isOriginAllowed(origin)) {
-                    cb(null, true);
-                } else {
-                    console.warn(`[cors] Blocked origin: ${origin}. Configured corsOrigins:`, config.corsOrigins);
-                    cb(null, false);
-                }
-            },
-            credentials: true,
-            allowedHeaders: [
-                'Content-Type',
-                'Authorization',
-                'X-Requested-With',
-                'X-Gallery-Session',
-                'X-Event-Phone',
-                'X-Client',
-                'X-Studio-Slug',
-                'X-Encrypted',
-                'Accept',
-            ],
-            methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-            maxAge: 600,
-        }),
-    );
+    const apiCors = cors({
+        origin: (origin, cb) => {
+            if (isOriginAllowed(origin)) {
+                cb(null, true);
+            } else {
+                console.warn(`[cors] Blocked origin: ${origin}. Configured corsOrigins:`, config.corsOrigins);
+                cb(null, false);
+            }
+        },
+        credentials: true,
+        allowedHeaders: [
+            'Content-Type',
+            'Authorization',
+            'X-Requested-With',
+            'X-Gallery-Session',
+            'X-Event-Phone',
+            'X-Client',
+            'X-Studio-Slug',
+            'X-Encrypted',
+            'Accept',
+        ],
+        methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+        maxAge: 600,
+    });
+    const shareCors = cors({
+        origin: '*',
+        credentials: false,
+        methods: ['GET', 'HEAD', 'OPTIONS'],
+        maxAge: 86400,
+    });
+    app.use((req, res, next) => {
+        if (req.path.startsWith('/p/')) return shareCors(req, res, next);
+        return apiCors(req, res, next);
+    });
     app.use(compression());
     app.use(cookieParser());
     app.use(

@@ -381,24 +381,36 @@ export async function coverFile(token: string) {
     return { buffer: await storage.get(image.key), contentType: contentTypeFor(image.key), name: image.name };
 }
 
+const shareCoverCache = new Map<string, { buffer: Buffer }>();
+
 /** WhatsApp/Facebook drop OG images over ~300KB and often ignore URLs without a .jpg extension. */
 export async function shareCoverFile(token: string) {
-    const file = await coverFile(token);
+    const row = await loadPageRow(token);
+    const cacheKey = `${token}:${row.cover_index}:${new Date(row.updated_at).getTime()}`;
+    const cached = shareCoverCache.get(cacheKey);
+    if (cached) return { buffer: cached.buffer, contentType: 'image/jpeg' as const, name: 'cover.jpg' };
+
+    const images = parseImages(row.images_json);
+    const image = images[Math.min(row.cover_index, Math.max(images.length - 1, 0))] ?? images[0];
+    if (!image) throw notFound('Cover');
+    const original = await storage.get(image.key);
     const sharp = (await import('sharp')).default;
-    let quality = 72;
-    let buffer = await sharp(file.buffer, { failOn: 'error' })
+    let quality = 68;
+    let buffer = await sharp(original, { failOn: 'none' })
         .rotate()
-        .resize(1200, 630, { fit: 'cover', position: 'attention' })
-        .jpeg({ quality, mozjpeg: true })
+        .resize(1200, 630, { fit: 'cover', position: 'centre' })
+        .jpeg({ quality, mozjpeg: false })
         .toBuffer();
     while (buffer.length > 280_000 && quality > 40) {
         quality -= 8;
-        buffer = await sharp(file.buffer, { failOn: 'error' })
+        buffer = await sharp(original, { failOn: 'none' })
             .rotate()
-            .resize(1200, 630, { fit: 'cover', position: 'attention' })
-            .jpeg({ quality, mozjpeg: true })
+            .resize(1200, 630, { fit: 'cover', position: 'centre' })
+            .jpeg({ quality, mozjpeg: false })
             .toBuffer();
     }
+    if (shareCoverCache.size > 80) shareCoverCache.clear();
+    shareCoverCache.set(cacheKey, { buffer });
     return { buffer, contentType: 'image/jpeg' as const, name: 'cover.jpg' };
 }
 

@@ -147,9 +147,22 @@ export async function sharePageCover(req: Request, res: Response) {
     const file = await pages.shareCoverFile(String(req.params.token ?? ''));
     res.setHeader('Content-Type', 'image/jpeg');
     res.setHeader('Content-Disposition', 'inline; filename="cover.jpg"');
-    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.setHeader('Cache-Control', 'public, max-age=86400, immutable');
     res.setHeader('Content-Length', String(file.buffer.length));
     res.send(file.buffer);
+}
+
+/** Crawlers and in-app unfurls must keep this HTML. Only a real tab click should jump to the gallery. */
+function shouldOpenGallery(req: Request) {
+    const dest = String(req.headers['sec-fetch-dest'] ?? '');
+    if (dest && dest !== 'document') return false;
+    const ua = String(req.headers['user-agent'] ?? '');
+    if (/whatsapp|facebookexternalhit|facebot|twitterbot|slackbot|linkedinbot|discordbot|telegrambot|preview|bot|crawler|spider/i.test(ua)) {
+        return false;
+    }
+    const mode = String(req.headers['sec-fetch-mode'] ?? '');
+    if (mode === 'cors' || mode === 'no-cors') return false;
+    return dest === 'document' || /Mozilla/i.test(ua);
 }
 
 export async function sharePageHtml(req: Request, res: Response) {
@@ -169,9 +182,9 @@ export async function sharePageHtml(req: Request, res: Response) {
     const next = new URL(sharePath, config.FRONTEND_URL);
     const image = escapeHtml(cover.toString());
     const canonical = escapeHtml(`${config.BACKEND_URL}${sharePath}`);
-    const bot = /whatsapp|facebookexternalhit|facebot|twitterbot|slackbot|linkedinbot|discordbot|telegrambot|preview/i.test(String(req.headers['user-agent'] ?? ''));
+    const openGallery = shouldOpenGallery(req);
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
-    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Cache-Control', 'public, max-age=600');
     res.send(`<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -194,11 +207,13 @@ export async function sharePageHtml(req: Request, res: Response) {
   <meta name="twitter:description" content="${previewDescription}">
   <meta name="twitter:image" content="${image}">
   <link rel="image_src" href="${image}">
-  ${bot ? '' : `<meta http-equiv="refresh" content="0;url=${escapeHtml(next.toString())}">`}
+  ${openGallery ? `<meta http-equiv="refresh" content="0;url=${escapeHtml(next.toString())}">` : ''}
 </head>
 <body>
-  ${bot ? `<img src="${image}" alt="${escapeHtml(pageTitle)}" width="1200">` : `<p>Opening <a href="${escapeHtml(next.toString())}">${previewTitle}</a>…</p>
-  <script>location.replace(${JSON.stringify(next.toString())})</script>`}
+  ${openGallery
+        ? `<p>Opening <a href="${escapeHtml(next.toString())}">${previewTitle}</a>…</p>
+  <script>location.replace(${JSON.stringify(next.toString())})</script>`
+        : `<img src="${image}" alt="${escapeHtml(pageTitle)}" width="1200">`}
 </body>
 </html>`);
 }
