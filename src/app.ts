@@ -74,6 +74,8 @@ function isOriginAllowed(origin: string | undefined): boolean {
     // Always allow nammaqr.in and its subdomains (apps.nammaqr.in, flashstudio.nammaqr.in, etc.)
     if (/^https?:\/\/([a-z0-9-]+\.)*nammaqr\.in$/.test(cleanOrigin)) return true;
 
+    if (/^https?:\/\/([a-z0-9-]+\.)*waasphotography\.com$/.test(cleanOrigin)) return true;
+
     return false;
 }
 

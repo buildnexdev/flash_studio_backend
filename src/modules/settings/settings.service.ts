@@ -2,7 +2,7 @@
 // Devevloper : Nandhakumar@gmail.com
 // Last Edited : 06-10-2026
 import { z } from 'zod';
-import { currentDatabaseKey, execute, json, query } from '../../db/pool.js';
+import { currentDatabaseKey, execute, json, query, queryOne } from '../../db/pool.js';
 
 export const settingSchemas = {
     studio: z.object({
@@ -219,6 +219,15 @@ export async function getSettings(companyId?: number | null): Promise<Settings> 
 
 export async function getSetting<K extends SettingKey>(key: K, companyId?: number | null): Promise<Settings[K]> {
     return (await getSettings(companyId))[key];
+}
+
+/** Stored row only — no FlashLight/default marketing copy mixed in. */
+export async function getStoredSetting<K extends SettingKey>(key: K, companyId: number): Promise<Settings[K] | null> {
+    const row = await queryOne<{ value: unknown }>('SELECT value FROM tblSetting WHERE company_id = ? AND `key` = ?', [companyId, key]);
+    if (!row) return null;
+    const value = typeof row.value === 'string' ? JSON.parse(row.value) : row.value;
+    const parsed = settingSchemas[key].safeParse(value);
+    return (parsed.success ? parsed.data : value) as Settings[K];
 }
 
 export async function updateSetting<K extends SettingKey>(key: K, value: unknown, userId: number | null, companyId?: number | null): Promise<Settings[K]> {

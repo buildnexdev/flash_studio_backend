@@ -3,7 +3,7 @@
 // Last Edited : 06-10-2026
 import { Router } from 'express';
 import { z } from 'zod';
-import { query, queryOne } from '../../db/pool.js';
+import { currentStudioName, currentStudioSlug, query, queryOne } from '../../db/pool.js';
 import { sendEmail } from '../../lib/channels.js';
 import { storage } from '../../lib/storage.js';
 import { imageUpload } from '../../lib/upload.js';
@@ -19,7 +19,7 @@ import { bookingDetails } from '../bookings/bookings.routes.js';
 import { createEnquiry } from '../bookings/bookings.service.js';
 import { listPackages, listPortfolio, listServices, listTestimonials, portfolioImageUrl } from '../catalog/catalog.service.js';
 import { notifyStaff } from '../notifications/notifications.service.js';
-import { getSetting } from '../settings/settings.service.js';
+import { getSetting, getStoredSetting } from '../settings/settings.service.js';
 import { createShopOrder, getShopOrder } from '../orders/shop-orders.service.js';
 
 const router = Router();
@@ -36,39 +36,116 @@ const withImage = (rows: Record<string, unknown>[]) =>
         image_url: publicImage({ id: rest.id, image_key: typeof image_key === 'string' ? image_key : null }),
     }));
 
-const forWebsite = (website: Awaited<ReturnType<typeof getSetting<'website'>>>) => ({
-    ...website,
-    slides: (website.slides ?? []).map((slide) => ({ ...slide, image: slide.image || slide.imageUrl || '' })),
+const forWebsite = (website: Awaited<ReturnType<typeof getSetting<'website'>>> | null) => ({
+    bannerActive: website?.bannerActive ?? false,
+    bannerDiscount: website?.bannerDiscount ?? '',
+    bannerText: website?.bannerText ?? '',
+    couponCode: website?.couponCode ?? '',
+    heroSubtitle: website?.heroSubtitle ?? '',
+    historyText: website?.historyText ?? '',
+    whyChooseUs: website?.whyChooseUs ?? [],
+    products: website?.products ?? [],
+    slides: (website?.slides ?? []).map((slide) => ({ ...slide, image: slide.image || slide.imageUrl || '' })),
 });
+
+function companyPathSlug(name: string) {
+    return name
+        .trim()
+        .toLowerCase()
+        .replace(/&/g, 'and')
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 60);
+}
+
+async function publicCompany() {
+    const slug = (currentStudioSlug() || '').toLowerCase();
+    const brand = (currentStudioName() || '').trim();
+    const companies = await query<{
+        id: number;
+        name: string;
+        slug: string | null;
+        email: string | null;
+        phone: string | null;
+        address: string | null;
+        city: string | null;
+        about_us: string | null;
+        is_primary: number;
+    }>('SELECT id, name, slug, email, phone, address, city, about_us, is_primary FROM tblCompany');
+    const match =
+        companies.find((row) => row.slug?.toLowerCase() === slug) ||
+        companies.find((row) => companyPathSlug(row.name) === slug) ||
+        companies.find((row) => brand && row.name.trim().toLowerCase() === brand.toLowerCase()) ||
+        companies.find((row) => row.is_primary) ||
+        companies[0] ||
+        null;
+    return match;
+}
 
 router.get(
     '/site',
     asyncHandler(async (_req, res) => {
-        const [studio, website, services, packages, portfolio, testimonials, stats] = await Promise.all([
-            getSetting('studio'),
-            getSetting('website'),
-            listServices(true),
-            listPackages(true),
-            listPortfolio(),
-            listTestimonials(true),
+        const company = await publicCompany();
+        const companyId = company?.id ?? null;
+        const [storedStudio, storedWebsite, services, packages, portfolio, testimonials, stats] = await Promise.all([
+            companyId ? getStoredSetting('studio', companyId) : Promise.resolve(null),
+            companyId ? getStoredSetting('website', companyId) : Promise.resolve(null),
+            listServices(true, companyId),
+            listPackages(true, companyId),
+            listPortfolio(undefined, companyId),
+            listTestimonials(true, companyId),
             queryOne(
                 `SELECT (SELECT COUNT(*) FROM tblEvent WHERE deleted_at IS NULL AND status = 'COMPLETED') AS events,
                         (SELECT COUNT(*) FROM tblCustomer WHERE deleted_at IS NULL) AS customers,
                         (SELECT COUNT(*) FROM tblPhoto WHERE deleted_at IS NULL AND is_published = 1) AS photos`,
             ),
         ]);
-        ok(res, { studio, website: forWebsite(website), services, packages, portfolio: withImage(portfolio.slice(0, 12)), testimonials: testimonials.slice(0, 9), stats });
+        const studio = {
+            name: company?.name || storedStudio?.name || currentStudioName() || 'Studio',
+            tagline: storedStudio?.tagline || '',
+            email: storedStudio?.email || company?.email || '',
+            phone: storedStudio?.phone || company?.phone || '',
+            whatsapp: storedStudio?.whatsapp || storedStudio?.phone || company?.phone || '',
+            address: storedStudio?.address || company?.address || '',
+            city: storedStudio?.city || company?.city || '',
+            mapUrl: storedStudio?.mapUrl || '',
+            hours: storedStudio?.hours || '',
+            about: storedStudio?.about || company?.about_us || '',
+            gstin: storedStudio?.gstin || '',
+            instagram: storedStudio?.instagram || '',
+            facebook: storedStudio?.facebook || '',
+            youtube: storedStudio?.youtube || '',
+        };
+        ok(res, {
+            studio,
+            website: forWebsite(storedWebsite),
+            services,
+            packages,
+            portfolio: withImage(portfolio.slice(0, 24)),
+            testimonials: testimonials.slice(0, 12),
+            stats,
+        });
     }),
 );
 
-router.get('/services', asyncHandler(async (_req, res) => { ok(res, await listServices(true)); }));
-router.get('/packages', asyncHandler(async (_req, res) => { ok(res, await listPackages(true)); }));
-router.get('/testimonials', asyncHandler(async (_req, res) => { ok(res, await listTestimonials(true)); }));
+router.get('/services', asyncHandler(async (_req, res) => {
+    const company = await publicCompany();
+    ok(res, await listServices(true, company?.id ?? null));
+}));
+router.get('/packages', asyncHandler(async (_req, res) => {
+    const company = await publicCompany();
+    ok(res, await listPackages(true, company?.id ?? null));
+}));
+router.get('/testimonials', asyncHandler(async (_req, res) => {
+    const company = await publicCompany();
+    ok(res, await listTestimonials(true, company?.id ?? null));
+}));
 
 router.get(
     '/products',
     asyncHandler(async (_req, res) => {
-        const website = await getSetting('website');
+        const company = await publicCompany();
+        const website = company?.id ? await getStoredSetting('website', company.id) : null;
         const prods = (website as any)?.products;
         if (Array.isArray(prods)) {
             // Only return active products added by the company (excluding old demo seed IDs)
@@ -125,7 +202,16 @@ router.get(
     validate(z.object({ category: z.string().trim().max(60).optional() }), 'query'),
     asyncHandler(async (req, res) => {
         const category = (req.query as { category?: string }).category;
-        const [items, categories] = await Promise.all([listPortfolio(category), query<{ category: string; n: number }>('SELECT category, COUNT(*) AS n FROM tblPortfolioItem WHERE deleted_at IS NULL GROUP BY category ORDER BY category')]);
+        const company = await publicCompany();
+        const [items, categories] = await Promise.all([
+            listPortfolio(category, company?.id ?? null),
+            query<{ category: string; n: number }>(
+                company?.id
+                    ? 'SELECT category, COUNT(*) AS n FROM tblPortfolioItem WHERE deleted_at IS NULL AND company_id = ? GROUP BY category ORDER BY category'
+                    : 'SELECT category, COUNT(*) AS n FROM tblPortfolioItem WHERE deleted_at IS NULL GROUP BY category ORDER BY category',
+                company?.id ? [company.id] : [],
+            ),
+        ]);
         ok(res, { items: withImage(items), categories });
     }),
 );
@@ -169,9 +255,11 @@ router.post(
     ),
     asyncHandler(async (req, res) => {
         const { name, email: from, phone: tel, subject, message } = req.body as { name: string; email: string; phone?: string | null; subject: string; message: string };
-        const studio = await getSetting('studio');
+        const company = await publicCompany();
+        const stored = company?.id ? await getStoredSetting('studio', company.id) : null;
+        const studioEmail = stored?.email || company?.email || '';
         const body = `From: ${name} <${from}>${tel ? ` / ${tel}` : ''}\n\n${message}`;
-        if (studio.email) await sendEmail(studio.email, `Website contact: ${subject}`, body);
+        if (studioEmail) await sendEmail(studioEmail, `Website contact: ${subject}`, body);
         await notifyStaff(['bookings.manage'], { type: 'GENERAL', title: `Contact form: ${subject}`, body: `${name} (${from}${tel ? `, ${tel}` : ''}): ${message}`.slice(0, 500) });
         await audit(auditCtx(req), 'CONTACT_MESSAGE', 'website', null, { name, email: from, subject });
         ok(res, null, 'Thanks for reaching out! We will reply within one business day.');

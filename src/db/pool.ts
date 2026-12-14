@@ -10,6 +10,7 @@ export interface TenantScope {
     pool: Pool;
     database: string;
     slug: string | null;
+    name?: string | null;
 }
 
 const tenantStore = new AsyncLocalStorage<TenantScope>();
@@ -86,6 +87,10 @@ export function currentDatabaseKey(): string {
 
 export function currentStudioSlug(): string | null {
     return tenantStore.getStore()?.slug ?? null;
+}
+
+export function currentStudioName(): string | null {
+    return tenantStore.getStore()?.name ?? null;
 }
 
 export function runInTenant<T>(scope: TenantScope, fn: () => T): T {
