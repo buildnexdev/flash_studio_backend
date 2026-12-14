@@ -58,11 +58,28 @@ export async function listCompanies() {
     );
 }
 
+function companyPathSlug(name: string) {
+    return name
+        .trim()
+        .toLowerCase()
+        .replace(/&/g, 'and')
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 60);
+}
+
 export async function resolveTenant(slug: string) {
-    const row = await platformQueryOne<{ slug: string; database_name: string; status: string; name: string }>(
+    const key = slug.trim().toLowerCase();
+    let row = await platformQueryOne<{ slug: string; database_name: string; status: string; name: string }>(
         'SELECT slug, database_name, status, name FROM tblCompany WHERE slug = ?',
-        [slug.trim().toLowerCase()],
+        [key],
     );
+    if (!row) {
+        const companies = await platformQuery<{ slug: string; database_name: string; status: string; name: string }>(
+            "SELECT slug, database_name, status, name FROM tblCompany WHERE status = 'ACTIVE'",
+        );
+        row = companies.find((company) => companyPathSlug(company.name) === key) ?? null;
+    }
     if (!row) throw notFound('Studio');
     if (row.status !== 'ACTIVE') throw forbidden('This studio is suspended. Contact the platform administrator.');
     return {

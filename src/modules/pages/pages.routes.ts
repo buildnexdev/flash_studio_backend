@@ -123,7 +123,7 @@ async function companyLabel(slug: string) {
     return slug.replace(/[-_]+/g, ' ').replace(/\b\w/g, (letter) => letter.toUpperCase()) || 'Studio';
 }
 
-function clientSlug(name: string) {
+function companySlug(name: string) {
     return name
         .trim()
         .toLowerCase()
@@ -136,20 +136,20 @@ function clientSlug(name: string) {
 export async function sharePageHtml(req: Request, res: Response) {
     const token = String(req.params.token ?? '');
     const row = await pages.loadPageRow(token);
-    const studio = String(req.params.studio || req.query.studio || currentStudioSlug() || '').trim();
+    const tenant = currentStudioSlug() || String(req.params.studio || req.query.studio || '').trim();
     const client = typeof req.query.client === 'string' ? req.query.client : '';
     const name = client.trim() || row.customer_name?.trim() || 'there';
-    const who = String(req.params.slug || clientSlug(name) || '').trim();
-    const company = await companyLabel(studio);
+    const company = await companyLabel(tenant);
+    const brand = companySlug(company) || tenant;
     const pageTitle = row.title.replaceAll('@clientName', name);
-    const previewTitle = escapeHtml(name !== 'there' ? `${name} · ${company}` : company);
-    const previewDescription = escapeHtml((row.description?.replaceAll('@clientName', name) || pageTitle).slice(0, 180));
+    const previewTitle = escapeHtml(company);
+    const previewDescription = escapeHtml(pageTitle.slice(0, 180));
     const cover = new URL(`/api/public/pages/${encodeURIComponent(token)}/cover`, config.BACKEND_URL);
-    if (studio) cover.searchParams.set('studio', studio);
-    const sharePath = studio && who ? `/p/${encodeURIComponent(studio)}/${who}/${encodeURIComponent(token)}` : studio ? `/p/${encodeURIComponent(studio)}/${encodeURIComponent(token)}` : `/p/${encodeURIComponent(token)}`;
+    if (tenant) cover.searchParams.set('studio', tenant);
+    const sharePath = brand ? `/p/${encodeURIComponent(brand)}/${encodeURIComponent(token)}` : `/p/${encodeURIComponent(token)}`;
     const next = new URL(sharePath, config.FRONTEND_URL);
     const image = escapeHtml(cover.toString());
-    const canonical = escapeHtml(`${config.FRONTEND_URL}${sharePath}`);
+    const canonical = escapeHtml(`${config.BACKEND_URL}${sharePath}`);
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
     res.setHeader('Cache-Control', 'no-store');
     res.send(`<!DOCTYPE html>
