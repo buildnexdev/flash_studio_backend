@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { config } from '../../config/env.js';
 import { currentStudioSlug, queryOne } from '../../db/pool.js';
 import { authenticate, requirePermission } from '../../middleware/auth.js';
+import { resolveTenant } from '../companies/companies.service.js';
 import { getSetting } from '../settings/settings.service.js';
 import { validate } from '../../middleware/validate.js';
 import { asyncHandler, clientIp, created, ok, userAgent } from '../../utils/http.js';
@@ -112,6 +113,15 @@ const escapeHtml = (value: string) =>
     value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
 async function companyLabel(slug: string) {
+    const key = slug.trim().toLowerCase();
+    if (key) {
+        try {
+            const tenant = await resolveTenant(key);
+            if (tenant.name?.trim()) return tenant.name.trim();
+        } catch {
+            // Slug may be a display name; fall through to tenant settings.
+        }
+    }
     try {
         const studio = await getSetting('studio');
         if (studio.name?.trim()) return studio.name.trim();
@@ -133,10 +143,19 @@ function companySlug(name: string) {
         .slice(0, 60);
 }
 
+export async function sharePageCover(req: Request, res: Response) {
+    const file = await pages.coverFile(String(req.params.token ?? ''));
+    const type = file.contentType.startsWith('image/') ? file.contentType : 'image/jpeg';
+    res.setHeader('Content-Type', type);
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.setHeader('Content-Length', String(file.buffer.length));
+    res.send(file.buffer);
+}
+
 export async function sharePageHtml(req: Request, res: Response) {
     const token = String(req.params.token ?? '');
     const row = await pages.loadPageRow(token);
-    const tenant = currentStudioSlug() || String(req.params.studio || req.query.studio || '').trim();
+    const tenant = String(req.params.studio || req.query.studio || currentStudioSlug() || '').trim();
     const client = typeof req.query.client === 'string' ? req.query.client : '';
     const name = client.trim() || row.customer_name?.trim() || 'there';
     const company = await companyLabel(tenant);
@@ -144,12 +163,13 @@ export async function sharePageHtml(req: Request, res: Response) {
     const pageTitle = row.title.replaceAll('@clientName', name);
     const previewTitle = escapeHtml(company);
     const previewDescription = escapeHtml(pageTitle.slice(0, 180));
-    const cover = new URL(`/api/public/pages/${encodeURIComponent(token)}/cover`, config.BACKEND_URL);
-    if (tenant) cover.searchParams.set('studio', tenant);
+    const coverPath = brand ? `/p/${encodeURIComponent(brand)}/${encodeURIComponent(token)}/cover` : `/p/${encodeURIComponent(token)}/cover`;
+    const cover = new URL(coverPath, config.BACKEND_URL);
     const sharePath = brand ? `/p/${encodeURIComponent(brand)}/${encodeURIComponent(token)}` : `/p/${encodeURIComponent(token)}`;
     const next = new URL(sharePath, config.FRONTEND_URL);
     const image = escapeHtml(cover.toString());
     const canonical = escapeHtml(`${config.BACKEND_URL}${sharePath}`);
+    const bot = /whatsapp|facebookexternalhit|facebot|twitterbot|slackbot|linkedinbot|discordbot|telegrambot|preview/i.test(String(req.headers['user-agent'] ?? ''));
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
     res.setHeader('Cache-Control', 'no-store');
     res.send(`<!DOCTYPE html>
@@ -163,6 +183,10 @@ export async function sharePageHtml(req: Request, res: Response) {
   <meta property="og:title" content="${previewTitle}">
   <meta property="og:description" content="${previewDescription}">
   <meta property="og:image" content="${image}">
+  <meta property="og:image:secure_url" content="${image}">
+  <meta property="og:image:type" content="image/jpeg">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
   <meta property="og:image:alt" content="${escapeHtml(pageTitle)}">
   <meta property="og:url" content="${canonical}">
   <meta name="twitter:card" content="summary_large_image">
@@ -170,11 +194,11 @@ export async function sharePageHtml(req: Request, res: Response) {
   <meta name="twitter:description" content="${previewDescription}">
   <meta name="twitter:image" content="${image}">
   <link rel="image_src" href="${image}">
-  <meta http-equiv="refresh" content="0;url=${escapeHtml(next.toString())}">
+  ${bot ? '' : `<meta http-equiv="refresh" content="0;url=${escapeHtml(next.toString())}">`}
 </head>
 <body>
-  <p>Opening <a href="${escapeHtml(next.toString())}">${previewTitle}</a>…</p>
-  <script>location.replace(${JSON.stringify(next.toString())})</script>
+  ${bot ? `<img src="${image}" alt="${escapeHtml(pageTitle)}" width="1200">` : `<p>Opening <a href="${escapeHtml(next.toString())}">${previewTitle}</a>…</p>
+  <script>location.replace(${JSON.stringify(next.toString())})</script>`}
 </body>
 </html>`);
 }

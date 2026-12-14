@@ -28,7 +28,7 @@ import paymentRoutes from './modules/payments/payments.routes.js';
 import photoRoutes from './modules/photos/photos.routes.js';
 import { deliveryRouter, printingRouter, proofsRouter } from './modules/production/production.routes.js';
 import publicRoutes from './modules/public/public.routes.js';
-import { publicTrackablePageRoutes, sharePageHtml, trackablePageRoutes } from './modules/pages/pages.routes.js';
+import { publicTrackablePageRoutes, sharePageCover, sharePageHtml, trackablePageRoutes } from './modules/pages/pages.routes.js';
 import selectionRoutes from './modules/selections/selections.routes.js';
 import assetRoutes from './modules/system/asset.routes.js';
 import payrollRoutes from './modules/system/payroll.routes.js';
@@ -173,6 +173,15 @@ export function createApp() {
             next(error);
         }
     };
+    const sendCover = async (req: Request, res: Response, next: NextFunction) => {
+        try {
+            await sharePageCover(req, res);
+        } catch (error) {
+            next(error);
+        }
+    };
+    app.get('/p/:studio/:token/cover', sendCover);
+    app.get('/p/:token/cover', sendCover);
     app.get('/p/:studio/:slug/:token', sendSharePage);
     app.get('/p/:studio/:token', sendSharePage);
     app.get('/p/:token', sendSharePage);
