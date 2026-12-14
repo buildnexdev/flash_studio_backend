@@ -15,8 +15,10 @@ import { customerEvents } from '../events/events.service.js';
 import { customerGalleries } from '../galleries/galleries.service.js';
 import { listNotifications, markRead } from '../notifications/notifications.service.js';
 import { dashboard, report, REPORT_TYPES, toCsv, type ReportType } from '../reports/reports.service.js';
+import { normalizeJpeg } from '../../lib/images.js';
 import { storage } from '../../lib/storage.js';
 import { imageUpload } from '../../lib/upload.js';
+import { uuid } from '../../utils/crypto.js';
 import { getSetting, getSettings, settingSchemas, updateSetting, type SettingKey } from '../settings/settings.service.js';
 import { badRequest } from '../../utils/errors.js';
 
@@ -106,6 +108,20 @@ settingsRouter.post(
         const value = await updateSetting('gallery', { ...prev, watermarkLogoKey: key, watermarkUseLogo: true }, req.user!.id, companyId);
         await audit(auditCtx(req), 'SETTINGS_UPDATED', 'settings', 'gallery', { watermarkLogo: true });
         ok(res, { ...value, watermarkLogoUrl: await storage.signedUrl(key, { ttlSeconds: 3600 }) }, 'Company logo watermark saved');
+    }),
+);
+
+settingsRouter.post(
+    '/website-media',
+    requirePermission('pricing.manage', 'settings.manage'),
+    imageUpload.single('file'),
+    asyncHandler(async (req, res) => {
+        const file = req.file;
+        if (!file?.buffer?.length) throw badRequest('Choose an image to upload.');
+        const companyId = req.user?.companyId ?? 1;
+        const key = `public/site/${companyId}/${uuid()}.jpg`;
+        await storage.put(key, await normalizeJpeg(file.buffer, 1600, 82), 'image/jpeg');
+        ok(res, { key, url: `/api/public/site-media?key=${encodeURIComponent(key)}` }, 'Image uploaded');
     }),
 );
 

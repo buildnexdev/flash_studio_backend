@@ -2,7 +2,8 @@
 // Devevloper : Nandhakumar@gmail.com
 // Last Edited : 06-10-2026
 import { z } from 'zod';
-import { currentDatabaseKey, execute, json, query, queryOne } from '../../db/pool.js';
+import { currentDatabaseKey, currentStudioName, execute, json, query, queryOne } from '../../db/pool.js';
+import { resolveOperatingCompany } from '../companies/operating-company.js';
 
 export const settingSchemas = {
     studio: z.object({
@@ -79,6 +80,18 @@ export const settingSchemas = {
                 }),
             )
             .optional(),
+        siteServices: z
+            .array(
+                z.object({
+                    id: z.string(),
+                    name: z.string().trim().min(1).max(120),
+                    summary: z.string().trim().max(200).optional().default(''),
+                    description: z.string().trim().max(2000).optional().default(''),
+                    image: z.string().trim().max(800).optional().default(''),
+                }),
+            )
+            .optional()
+            .default([]),
         products: z
             .array(
                 z.object({
@@ -163,6 +176,7 @@ export const DEFAULT_SETTINGS: Settings = {
             'Transparent All-Inclusive Pricing & Timely Delivery',
         ],
         products: [],
+        siteServices: [],
         slides: [
             {
                 id: '1',
@@ -198,23 +212,43 @@ export const PUBLIC_SETTING_KEYS: SettingKey[] = ['studio', 'website'];
 const caches = new Map<string, { value: Settings; expires: number }>();
 
 export async function getSettings(companyId?: number | null): Promise<Settings> {
-    const cId = companyId ?? 1;
-    const cacheKey = `${currentDatabaseKey()}:${cId}`;
-    const cache = caches.get(cacheKey);
-    if (cache && cache.expires > Date.now()) return cache.value;
-    const rows = await query<{ key: SettingKey; value: unknown }>(
-        'SELECT `key`, value FROM tblSetting WHERE company_id = ?',
-        [cId],
-    );
-    const merged = structuredClone(DEFAULT_SETTINGS) as Record<SettingKey, unknown>;
-    for (const row of rows) {
-        if (row.key in settingSchemas) {
-            const value = typeof row.value === 'string' ? JSON.parse(row.value) : row.value;
-            merged[row.key] = { ...(merged[row.key] as object), ...(value as object) };
+    const operating = await resolveOperatingCompany();
+    let cId = companyId ?? operating?.id ?? 1;
+    if (operating && companyId && operating.id !== companyId) {
+        const requested = await queryOne<{ name: string }>('SELECT name FROM tblCompany WHERE id = ?', [companyId]);
+        if (requested && /flash\s*light/i.test(requested.name) && !/flash\s*light/i.test(operating.name)) {
+            cId = operating.id;
         }
     }
-    caches.set(cacheKey, { value: merged as Settings, expires: Date.now() + 15_000 });
-    return merged as Settings;
+    const cacheKey = `${currentDatabaseKey()}:${cId}`;
+    const cache = caches.get(cacheKey);
+    let merged: Settings;
+    if (cache && cache.expires > Date.now()) {
+        merged = structuredClone(cache.value);
+    } else {
+        const rows = await query<{ key: SettingKey; value: unknown }>(
+            'SELECT `key`, value FROM tblSetting WHERE company_id = ?',
+            [cId],
+        );
+        const next = structuredClone(DEFAULT_SETTINGS) as Record<SettingKey, unknown>;
+        for (const row of rows) {
+            if (row.key in settingSchemas) {
+                const value = typeof row.value === 'string' ? JSON.parse(row.value) : row.value;
+                next[row.key] = { ...(next[row.key] as object), ...(value as object) };
+            }
+        }
+        merged = next as Settings;
+        caches.set(cacheKey, { value: merged, expires: Date.now() + 15_000 });
+        merged = structuredClone(merged);
+    }
+    const brand = (currentStudioName() || operating?.name || '').trim();
+    if (brand) {
+        merged.studio = { ...merged.studio, name: brand };
+        if (/flash\s*light/i.test(merged.gallery.watermarkText) && !/flash\s*light/i.test(brand)) {
+            merged.gallery = { ...merged.gallery, watermarkText: brand };
+        }
+    }
+    return merged;
 }
 
 export async function getSetting<K extends SettingKey>(key: K, companyId?: number | null): Promise<Settings[K]> {
@@ -231,7 +265,12 @@ export async function getStoredSetting<K extends SettingKey>(key: K, companyId: 
 }
 
 export async function updateSetting<K extends SettingKey>(key: K, value: unknown, userId: number | null, companyId?: number | null): Promise<Settings[K]> {
-    const cId = companyId ?? 1;
+    const operating = await resolveOperatingCompany();
+    let cId = companyId ?? operating?.id ?? 1;
+    if (operating && companyId && operating.id !== companyId && /flash\s*light/i.test(operating.name) === false) {
+        const requested = await queryOne<{ name: string }>('SELECT name FROM tblCompany WHERE id = ?', [companyId]);
+        if (requested && /flash\s*light/i.test(requested.name)) cId = operating.id;
+    }
     const parsed = settingSchemas[key].parse(value) as Settings[K];
     await execute(
         'INSERT INTO tblSetting (company_id, `key`, value, is_public, updated_by) VALUES (?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE value = VALUES(value), updated_by = VALUES(updated_by)',

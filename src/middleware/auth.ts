@@ -6,8 +6,9 @@ import jwt from 'jsonwebtoken';
 import { config } from '../config/env.js';
 import { applyPageRules, matchPageRequest, type PageRule } from '../config/pages.js';
 import { ROLE_LEVEL, ROLE_PERMISSIONS, primaryRole, type Permission, type RoleCode } from '../config/rbac.js';
-import { currentDatabaseKey, currentStudioSlug, execute, query, queryOne, runInTenant } from '../db/pool.js';
+import { currentDatabaseKey, currentStudioName, currentStudioSlug, execute, query, queryOne, runInTenant } from '../db/pool.js';
 import { resolveTenant } from '../modules/companies/companies.service.js';
+import { resolveOperatingCompany } from '../modules/companies/operating-company.js';
 import { forbidden, unauthorized } from '../utils/errors.js';
 
 export interface AuthUser {
@@ -148,11 +149,16 @@ export async function loadAuthUser(userId: number): Promise<AuthUser | null> {
         if (!rolePerms.has('reports.view')) rolePerms.add('reports.view');
     }
     const pageRules = fullAccess ? new Map<string, PageRule>() : await loadPageRules(userId);
+    const operating = await resolveOperatingCompany();
+    const clonedOntoSeed =
+        operating &&
+        /flash\s*light/i.test(row.company_name || '') &&
+        !/flash\s*light/i.test(operating.name);
     const user: AuthUser = {
         id: row.id,
-        companyId: row.company_id,
-        companyName: row.company_name ?? null,
-        companySlug: row.company_slug ?? null,
+        companyId: clonedOntoSeed ? operating.id : row.company_id,
+        companyName: currentStudioName() || operating?.name || row.company_name || null,
+        companySlug: currentStudioSlug() || operating?.slug || row.company_slug || null,
         companyLogoUrl: row.company_logo_url ?? null,
         name: row.name,
         email: row.email,

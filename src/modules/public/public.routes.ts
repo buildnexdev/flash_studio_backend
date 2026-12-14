@@ -3,7 +3,8 @@
 // Last Edited : 06-10-2026
 import { Router } from 'express';
 import { z } from 'zod';
-import { currentStudioName, currentStudioSlug, query, queryOne } from '../../db/pool.js';
+import { currentStudioName, query, queryOne } from '../../db/pool.js';
+import { resolveOperatingCompany } from '../companies/operating-company.js';
 import { sendEmail } from '../../lib/channels.js';
 import { storage } from '../../lib/storage.js';
 import { imageUpload } from '../../lib/upload.js';
@@ -45,41 +46,12 @@ const forWebsite = (website: Awaited<ReturnType<typeof getSetting<'website'>>> |
     historyText: website?.historyText ?? '',
     whyChooseUs: website?.whyChooseUs ?? [],
     products: website?.products ?? [],
+    siteServices: website?.siteServices ?? [],
     slides: (website?.slides ?? []).map((slide) => ({ ...slide, image: slide.image || slide.imageUrl || '' })),
 });
 
-function companyPathSlug(name: string) {
-    return name
-        .trim()
-        .toLowerCase()
-        .replace(/&/g, 'and')
-        .replace(/[^a-z0-9]+/g, '-')
-        .replace(/^-+|-+$/g, '')
-        .slice(0, 60);
-}
-
 async function publicCompany() {
-    const slug = (currentStudioSlug() || '').toLowerCase();
-    const brand = (currentStudioName() || '').trim();
-    const companies = await query<{
-        id: number;
-        name: string;
-        slug: string | null;
-        email: string | null;
-        phone: string | null;
-        address: string | null;
-        city: string | null;
-        about_us: string | null;
-        is_primary: number;
-    }>('SELECT id, name, slug, email, phone, address, city, about_us, is_primary FROM tblCompany');
-    const match =
-        companies.find((row) => row.slug?.toLowerCase() === slug) ||
-        companies.find((row) => companyPathSlug(row.name) === slug) ||
-        companies.find((row) => brand && row.name.trim().toLowerCase() === brand.toLowerCase()) ||
-        companies.find((row) => row.is_primary) ||
-        companies[0] ||
-        null;
-    return match;
+    return resolveOperatingCompany();
 }
 
 router.get(
@@ -101,7 +73,7 @@ router.get(
             ),
         ]);
         const studio = {
-            name: company?.name || storedStudio?.name || currentStudioName() || 'Studio',
+            name: currentStudioName() || company?.name || storedStudio?.name || 'Studio',
             tagline: storedStudio?.tagline || '',
             email: storedStudio?.email || company?.email || '',
             phone: storedStudio?.phone || company?.phone || '',
@@ -125,6 +97,18 @@ router.get(
             testimonials: testimonials.slice(0, 12),
             stats,
         });
+    }),
+);
+
+router.get(
+    '/site-media',
+    validate(z.object({ key: z.string().trim().min(1).max(250) }), 'query'),
+    asyncHandler(async (req, res) => {
+        const key = String((req.query as { key: string }).key);
+        if (!key.startsWith('public/site/') || key.includes('..')) throw badRequest('Invalid asset');
+        const url = await storage.signedUrl(key, { ttlSeconds: 3600 });
+        res.setHeader('Cache-Control', 'public, max-age=1800');
+        res.redirect(302, url);
     }),
 );
 
