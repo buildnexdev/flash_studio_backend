@@ -150,11 +150,11 @@ export async function loadAuthUser(userId: number): Promise<AuthUser | null> {
     }
     const pageRules = fullAccess ? new Map<string, PageRule>() : await loadPageRules(userId);
     const operating = await resolveOperatingCompany();
-    const brand = preferCompanyName(currentStudioName(), operating?.name, row.company_name);
+    const brand = (row.company_name || currentStudioName() || operating?.name || '').trim();
     const clonedOntoSeed =
         operating &&
         /flash\s*light/i.test(row.company_name || '') &&
-        !/flash\s*light/i.test(brand || operating.name);
+        !/flash\s*light/i.test(operating.name);
     const user: AuthUser = {
         id: row.id,
         companyId: clonedOntoSeed ? operating.id : row.company_id,
