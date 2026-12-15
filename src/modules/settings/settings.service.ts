@@ -3,7 +3,7 @@
 // Last Edited : 06-10-2026
 import { z } from 'zod';
 import { currentDatabaseKey, currentStudioName, execute, json, query, queryOne } from '../../db/pool.js';
-import { resolveOperatingCompany } from '../companies/operating-company.js';
+import { isPlaceholderStudioName, preferCompanyName, resolveOperatingCompany } from '../companies/operating-company.js';
 
 export const settingSchemas = {
     studio: z.object({
@@ -126,7 +126,7 @@ export type Settings = { [K in SettingKey]: z.infer<(typeof settingSchemas)[K]> 
 
 export const DEFAULT_SETTINGS: Settings = {
     studio: {
-        name: 'BuildNexDev Studio',
+        name: '',
         tagline: 'Wedding, portrait and event photography',
         email: '',
         phone: '',
@@ -151,7 +151,7 @@ export const DEFAULT_SETTINGS: Settings = {
         courierFee: 15000,
     },
     gallery: {
-        watermarkText: 'BuildNexDev Studio',
+        watermarkText: '',
         watermarkUseLogo: false,
         watermarkLogoKey: null,
         defaultExpiryDays: 90,
@@ -177,32 +177,7 @@ export const DEFAULT_SETTINGS: Settings = {
         ],
         products: [],
         siteServices: [],
-        slides: [
-            {
-                id: '1',
-                title: 'Timeless Wedding & Milestone Imagery',
-                subtitle: 'Authentic emotion, master framing, and effortless digital delivery for your big day.',
-                imageUrl: 'https://images.unsplash.com/photo-1519741497674-611481863552?auto=format&fit=crop&w=2000&q=85',
-                image: 'https://images.unsplash.com/photo-1519741497674-611481863552?auto=format&fit=crop&w=2000&q=85',
-                highlightText: '',
-                tag: 'Wedding & Grand Celebrations',
-                lens: '85mm f/1.4 GM',
-                shutter: '1/800s',
-                iso: '100',
-            },
-            {
-                id: '2',
-                title: 'Birthdays & Intimate Ceremonies',
-                subtitle: 'Preserving laughter, candlelit milestones, and candid family bonds with editorial warmth.',
-                imageUrl: 'https://images.unsplash.com/photo-1511285560929-80b456fea0bc?auto=format&fit=crop&w=2000&q=85',
-                image: 'https://images.unsplash.com/photo-1511285560929-80b456fea0bc?auto=format&fit=crop&w=2000&q=85',
-                highlightText: '',
-                tag: 'Birthdays & Housewarming',
-                lens: '35mm f/1.4 Art',
-                shutter: '1/500s',
-                iso: '200',
-            },
-        ],
+        slides: [],
     },
     subscription: { enabledModules: [] },
 };
@@ -241,12 +216,10 @@ export async function getSettings(companyId?: number | null): Promise<Settings> 
         caches.set(cacheKey, { value: merged, expires: Date.now() + 15_000 });
         merged = structuredClone(merged);
     }
-    const brand = (currentStudioName() || operating?.name || '').trim();
-    if (brand) {
-        merged.studio = { ...merged.studio, name: brand };
-        if (/flash\s*light/i.test(merged.gallery.watermarkText) && !/flash\s*light/i.test(brand)) {
-            merged.gallery = { ...merged.gallery, watermarkText: brand };
-        }
+    const brand = preferCompanyName(operating?.name, currentStudioName(), merged.studio.name);
+    merged.studio = { ...merged.studio, name: brand };
+    if (brand && (!merged.gallery.watermarkText.trim() || isPlaceholderStudioName(merged.gallery.watermarkText))) {
+        merged.gallery = { ...merged.gallery, watermarkText: brand };
     }
     return merged;
 }

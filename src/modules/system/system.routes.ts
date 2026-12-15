@@ -3,7 +3,7 @@
 // Last Edited : 06-10-2026
 import { Router } from 'express';
 import { z } from 'zod';
-import { query, queryOne } from '../../db/pool.js';
+import { currentStudioSlug, query, queryOne } from '../../db/pool.js';
 import { authenticate, hasPermission, requireCustomer, requirePermission } from '../../middleware/auth.js';
 import { validate } from '../../middleware/validate.js';
 import { rangeQuery } from '../../utils/dates.js';
@@ -121,7 +121,10 @@ settingsRouter.post(
         const companyId = req.user?.companyId ?? 1;
         const key = `public/site/${companyId}/${uuid()}.jpg`;
         await storage.put(key, await normalizeJpeg(file.buffer, 1600, 82), 'image/jpeg');
-        ok(res, { key, url: `/api/public/site-media?key=${encodeURIComponent(key)}` }, 'Image uploaded');
+        const params = new URLSearchParams({ key });
+        const slug = currentStudioSlug();
+        if (slug) params.set('studio', slug);
+        ok(res, { key, url: `/api/public/site-media?${params.toString()}` }, 'Image uploaded');
     }),
 );
 

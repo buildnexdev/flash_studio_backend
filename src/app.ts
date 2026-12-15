@@ -5,6 +5,7 @@ import compression from 'compression';
 import cookieParser from 'cookie-parser';
 import cors from 'cors';
 import express, { type NextFunction, type Request, type Response } from 'express';
+import fs from 'node:fs';
 import path from 'node:path';
 import helmet from 'helmet';
 import { config } from './config/env.js';
@@ -235,6 +236,20 @@ export function createApp() {
     app.use('/api/ai', aiRoutes);
 
     app.get('/api', (_req, res) => ok(res, { name: 'Buildnexstudio API', brand: 'Buildnexstudio', version: '1.0.0' }));
+
+    const spaCandidates = [process.env.FRONTEND_DIST, path.resolve(process.cwd(), '../photo_lab_frontend/dist'), path.resolve(process.cwd(), 'public/app')].filter(
+        (dir): dir is string => Boolean(dir),
+    );
+    const spaDir = spaCandidates.find((dir) => fs.existsSync(path.join(dir, 'index.html')));
+    if (spaDir) {
+        app.use(express.static(spaDir, { index: false, maxAge: '1h' }));
+        app.use((req, res, next) => {
+            if (req.method !== 'GET' && req.method !== 'HEAD') return next();
+            if (req.path.startsWith('/api') || req.path.startsWith('/p/') || req.path.startsWith('/socket.io')) return next();
+            res.sendFile(path.join(spaDir, 'index.html'));
+        });
+    }
+
     app.use(notFoundHandler);
     app.use(errorHandler);
     return app;

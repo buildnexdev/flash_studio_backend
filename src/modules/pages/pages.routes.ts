@@ -5,6 +5,7 @@ import { config } from '../../config/env.js';
 import { currentStudioSlug, queryOne } from '../../db/pool.js';
 import { authenticate, requirePermission } from '../../middleware/auth.js';
 import { resolveTenant } from '../companies/companies.service.js';
+import { pickCompanyName, preferCompanyName } from '../companies/operating-company.js';
 import { getSetting } from '../settings/settings.service.js';
 import { validate } from '../../middleware/validate.js';
 import { asyncHandler, clientIp, created, ok, userAgent } from '../../utils/http.js';
@@ -114,22 +115,24 @@ const escapeHtml = (value: string) =>
 
 async function companyLabel(slug: string) {
     const key = slug.trim().toLowerCase();
+    let fromTenant = '';
     if (key) {
         try {
             const tenant = await resolveTenant(key);
-            if (tenant.name?.trim()) return tenant.name.trim();
+            fromTenant = tenant.name?.trim() || '';
         } catch {
             // Slug may be a display name; fall through to tenant settings.
         }
     }
+    let fromSettings = '';
     try {
-        const studio = await getSetting('studio');
-        if (studio.name?.trim()) return studio.name.trim();
+        fromSettings = (await getSetting('studio')).name?.trim() || '';
     } catch {
         // Tenant settings may be missing on a brand-new studio.
     }
-    const row = await queryOne<{ name: string }>('SELECT name FROM tblCompany ORDER BY is_primary DESC, id ASC LIMIT 1');
-    if (row?.name?.trim()) return row.name.trim();
+    const row = await queryOne<Record<string, unknown>>('SELECT * FROM tblCompany ORDER BY is_primary DESC, id ASC LIMIT 1');
+    const label = preferCompanyName(fromTenant, pickCompanyName(row), fromSettings);
+    if (label) return label;
     return slug.replace(/[-_]+/g, ' ').replace(/\b\w/g, (letter) => letter.toUpperCase()) || 'Studio';
 }
 

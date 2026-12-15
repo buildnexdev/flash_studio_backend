@@ -1,4 +1,4 @@
-import { currentStudioName, currentStudioSlug, query } from '../../db/pool.js';
+import { currentDatabaseKey, currentStudioName, currentStudioSlug, query } from '../../db/pool.js';
 
 export interface OperatingCompany {
     id: number;
@@ -22,37 +22,108 @@ export function companyPathSlug(name: string) {
         .slice(0, 60);
 }
 
-function isSeedStudioName(name: string | null | undefined) {
+export function isSeedStudioName(name: string | null | undefined) {
     return /flash\s*light/i.test(String(name || ''));
 }
 
-/** The company that actually owns this tenant — not a cloned FlashLight primary row. */
+const PLACEHOLDER_NAMES = new Set(['', 'buildnexdev studio', 'photolab studio', 'your studio', 'studio']);
+
+export function isPlaceholderStudioName(name: string | null | undefined) {
+    return PLACEHOLDER_NAMES.has(String(name || '').trim().toLowerCase());
+}
+
+/** tblCompany.name only. */
+export function pickCompanyName(row: Record<string, unknown> | null | undefined): string {
+    if (!row) return '';
+    const lower = new Map<string, unknown>();
+    for (const [key, value] of Object.entries(row)) lower.set(key.toLowerCase(), value);
+    const value = lower.get('name');
+    return typeof value === 'string' ? value.trim() : '';
+}
+
+function num(row: Record<string, unknown>, ...keys: string[]): number {
+    const lower = new Map<string, unknown>();
+    for (const [key, value] of Object.entries(row)) lower.set(key.toLowerCase(), value);
+    for (const key of keys) {
+        const value = lower.get(key.toLowerCase());
+        if (typeof value === 'number' && Number.isFinite(value)) return value;
+        if (typeof value === 'string' && value.trim() && Number.isFinite(Number(value))) return Number(value);
+    }
+    return 0;
+}
+
+function str(row: Record<string, unknown>, ...keys: string[]): string | null {
+    const lower = new Map<string, unknown>();
+    for (const [key, value] of Object.entries(row)) lower.set(key.toLowerCase(), value);
+    for (const key of keys) {
+        const value = lower.get(key.toLowerCase());
+        if (typeof value === 'string' && value.trim()) return value.trim();
+    }
+    return null;
+}
+
+export function mapCompanyRow(row: Record<string, unknown>): OperatingCompany {
+    return {
+        id: num(row, 'id', 'companyid', 'company_id'),
+        name: pickCompanyName(row),
+        slug: str(row, 'slug'),
+        email: str(row, 'email'),
+        phone: str(row, 'phone'),
+        address: str(row, 'address'),
+        city: str(row, 'city'),
+        about_us: str(row, 'about_us', 'aboutus'),
+        is_primary: num(row, 'is_primary', 'isprimary'),
+    };
+}
+
+const listCache = new Map<string, { rows: OperatingCompany[]; expires: number }>();
+
+export async function listOperatingCompanies(): Promise<OperatingCompany[]> {
+    const key = currentDatabaseKey();
+    const hit = listCache.get(key);
+    if (hit && hit.expires > Date.now()) return hit.rows;
+    const raw = await query<Record<string, unknown>>('SELECT * FROM tblCompany');
+    const rows = raw.map(mapCompanyRow).filter((row) => row.id);
+    listCache.set(key, { rows, expires: Date.now() + 10_000 });
+    return rows;
+}
+
+export function clearOperatingCompanyCache(): void {
+    listCache.clear();
+}
+
+/** The company that actually owns this tenant — name always from tblCompany, never seed copy. */
 export async function resolveOperatingCompany(): Promise<OperatingCompany | null> {
     const slug = (currentStudioSlug() || '').toLowerCase();
     const brand = (currentStudioName() || '').trim();
     let companies: OperatingCompany[] = [];
     try {
-        companies = await query<OperatingCompany>(
-            'SELECT id, name, slug, email, phone, address, city, about_us, is_primary FROM tblCompany',
-        );
+        companies = await listOperatingCompanies();
     } catch {
-        companies = await query<OperatingCompany>('SELECT id, name, slug, email, phone, city, is_primary FROM tblCompany');
+        return null;
     }
     if (!companies.length) return null;
 
     const match =
         companies.find((row) => row.slug?.toLowerCase() === slug) ||
-        companies.find((row) => companyPathSlug(row.name) === slug) ||
+        companies.find((row) => row.name && companyPathSlug(row.name) === slug) ||
         companies.find((row) => brand && row.name.trim().toLowerCase() === brand.toLowerCase());
-    if (match) return match;
+    if (match?.name) return match;
 
-    const own = companies.filter((row) => !isSeedStudioName(row.name));
-    if (slug && !isSeedStudioName(brand || slug) && own.length) {
+    const own = companies.filter((row) => row.name && !isSeedStudioName(row.name));
+    if (slug && own.length) {
         return own.sort((a, b) => Number(b.is_primary) - Number(a.is_primary) || b.id - a.id)[0];
     }
+    if (own.length === 1) return own[0];
     return companies.find((row) => row.is_primary) || companies[0] || null;
 }
 
+export function preferCompanyName(...names: Array<string | null | undefined>): string {
+    const trimmed = names.map((value) => String(value || '').trim()).filter(Boolean);
+    const real = trimmed.filter((value) => !isPlaceholderStudioName(value));
+    return real[0] || trimmed[0] || '';
+}
+
 export function displayStudioName(fallback?: string | null) {
-    return (currentStudioName() || fallback || '').trim();
+    return preferCompanyName(currentStudioName(), fallback);
 }

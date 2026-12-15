@@ -133,6 +133,13 @@ const PLACEHOLDER_NAMES = new Set(['', 'BuildNexDev Studio', 'PhotoLab Studio'])
 /** Register FlashLight Photography on the current database and store its website copy. */
 export async function ensureFlashStudio(): Promise<{ seeded: boolean; slug: string; database: string }> {
     const database = platformDatabaseName();
+    const companies = await query<Record<string, unknown>>('SELECT * FROM tblCompany').catch(() => []);
+    const hasOwnStudio = companies.some((row) => {
+        const label = String(row.name ?? '').trim();
+        return label && !/flash\s*light/i.test(label);
+    });
+    if (hasOwnStudio) return { seeded: false, slug: FLASH_SLUG, database };
+
     const existing = await queryOne<{ id: number }>('SELECT id FROM tblCompany WHERE slug = ?', [FLASH_SLUG]);
     if (!existing) {
         await execute(

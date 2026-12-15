@@ -4,13 +4,13 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { currentStudioName, query, queryOne } from '../../db/pool.js';
-import { resolveOperatingCompany } from '../companies/operating-company.js';
+import { preferCompanyName, resolveOperatingCompany } from '../companies/operating-company.js';
 import { sendEmail } from '../../lib/channels.js';
 import { storage } from '../../lib/storage.js';
 import { imageUpload } from '../../lib/upload.js';
 import { publicFormLimiter } from '../../middleware/rate-limit.js';
 import { validate } from '../../middleware/validate.js';
-import { badRequest } from '../../utils/errors.js';
+import { badRequest, notFound } from '../../utils/errors.js';
 import { decrypt } from '../../utils/crypto.js';
 import { asyncHandler, created, ok } from '../../utils/http.js';
 import { email, idParam, optionalText, phone } from '../../utils/schemas.js';
@@ -47,7 +47,10 @@ const forWebsite = (website: Awaited<ReturnType<typeof getSetting<'website'>>> |
     whyChooseUs: website?.whyChooseUs ?? [],
     products: website?.products ?? [],
     siteServices: website?.siteServices ?? [],
-    slides: (website?.slides ?? []).map((slide) => ({ ...slide, image: slide.image || slide.imageUrl || '' })),
+    slides: (website?.slides ?? []).map((slide) => {
+        const image = slide.image || slide.imageUrl || '';
+        return { ...slide, image, imageUrl: slide.imageUrl || image };
+    }),
 });
 
 async function publicCompany() {
@@ -73,7 +76,7 @@ router.get(
             ),
         ]);
         const studio = {
-            name: currentStudioName() || company?.name || storedStudio?.name || 'Studio',
+            name: preferCompanyName(company?.name, currentStudioName(), storedStudio?.name),
             tagline: storedStudio?.tagline || '',
             email: storedStudio?.email || company?.email || '',
             phone: storedStudio?.phone || company?.phone || '',
@@ -106,9 +109,11 @@ router.get(
     asyncHandler(async (req, res) => {
         const key = String((req.query as { key: string }).key);
         if (!key.startsWith('public/site/') || key.includes('..')) throw badRequest('Invalid asset');
-        const url = await storage.signedUrl(key, { ttlSeconds: 3600 });
-        res.setHeader('Cache-Control', 'public, max-age=1800');
-        res.redirect(302, url);
+        const file = await storage.get(key).catch(() => null);
+        if (!file?.length) throw notFound('Image');
+        res.setHeader('Content-Type', 'image/jpeg');
+        res.setHeader('Cache-Control', 'public, max-age=86400');
+        res.send(file);
     }),
 );
 

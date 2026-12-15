@@ -9,6 +9,7 @@ import { sendEmail } from '../../lib/channels.js';
 import { devPay, paymentProvider } from '../../lib/payments.js';
 import { badRequest, conflict, forbidden, notFound } from '../../utils/errors.js';
 import { DEFAULT_SETTINGS, updateSetting } from '../settings/settings.service.js';
+import { mapCompanyRow } from './operating-company.js';
 
 export interface CompanyInput {
     name: string;
@@ -70,17 +71,20 @@ function companyPathSlug(name: string) {
 
 export async function resolveTenant(slug: string) {
     const key = slug.trim().toLowerCase();
-    let row = await platformQueryOne<{ slug: string; database_name: string; status: string; name: string }>(
-        'SELECT slug, database_name, status, name FROM tblCompany WHERE slug = ?',
-        [key],
-    );
-    if (!row) {
-        const companies = await platformQuery<{ slug: string; database_name: string; status: string; name: string }>(
-            "SELECT slug, database_name, status, name FROM tblCompany WHERE status = 'ACTIVE'",
-        );
-        row = companies.find((company) => companyPathSlug(company.name) === key) ?? null;
-    }
-    if (!row) throw notFound('Studio');
+    const all = await platformQuery<Record<string, unknown>>('SELECT * FROM tblCompany');
+    const mapped = all.map((row) => {
+        const company = mapCompanyRow(row);
+        return {
+            ...company,
+            database_name: String(row.database_name ?? row.databaseName ?? ''),
+            status: String(row.status ?? 'ACTIVE'),
+        };
+    });
+    const row =
+        mapped.find((company) => company.slug?.toLowerCase() === key) ||
+        mapped.find((company) => company.name && companyPathSlug(company.name) === key) ||
+        null;
+    if (!row || !row.database_name) throw notFound('Studio');
     if (row.status !== 'ACTIVE') throw forbidden('This studio is suspended. Contact the platform administrator.');
     return {
         pool: poolForDatabase(row.database_name),
@@ -97,7 +101,7 @@ export async function findTenantForIdentifier(identifier: string): Promise<{ sco
     const phoneWithout91 = cleanPhone.replace(/^(\+?91)/, '');
     const isEmail = key.includes('@');
 
-    // 1. Check if user exists in the platform database (e.g. Super Admin or default studio)
+    // Prefer a tenant studio over a cloned FlashLight user that still exists on the platform DB.
     const inPlatform = await platformQueryOne<{ id: number }>(
         isEmail
             ? 'SELECT id FROM tblUser WHERE email = ? AND deleted_at IS NULL LIMIT 1'
@@ -106,37 +110,40 @@ export async function findTenantForIdentifier(identifier: string): Promise<{ sco
             ? [key.toLowerCase()]
             : [cleanPhone, `+91${phoneWithout91}`, phoneWithout91, cleanPhone, '9000000001', 'admin@photolab.test'],
     );
-    if (inPlatform) {
-        return null;
-    }
 
-    // 2. Check if identifier directly matches a registered studio in tblCompany (owner email or phone)
-    const company = await platformQueryOne<{ slug: string; database_name: string; status: string }>(
-        `SELECT slug, database_name, status FROM tblCompany 
-          WHERE status = 'ACTIVE' 
+    // Check if identifier directly matches a registered studio in tblCompany (owner email or phone)
+    const company = await platformQueryOne<Record<string, unknown>>(
+        `SELECT * FROM tblCompany
+          WHERE status = 'ACTIVE'
             AND (email = ? OR owner_email = ? OR phone = ? OR phone = ? OR phone = ?)
+          ORDER BY (database_name = ?) ASC, id DESC
           LIMIT 1`,
-        [key.toLowerCase(), key.toLowerCase(), key, cleanPhone, phoneWithout91],
+        [key.toLowerCase(), key.toLowerCase(), key, cleanPhone, phoneWithout91, platformDatabaseName()],
     );
     if (company) {
+        const mapped = mapCompanyRow(company);
+        const databaseName = String(company.database_name ?? '');
         return {
             scope: {
-                pool: poolForDatabase(company.database_name),
-                database: company.database_name,
-                slug: company.slug,
+                pool: poolForDatabase(databaseName),
+                database: databaseName,
+                slug: mapped.slug,
+                name: mapped.name,
             },
-            slug: company.slug,
+            slug: mapped.slug || companyPathSlug(mapped.name),
         };
     }
 
-    // 3. Search all active tenant databases to see which one has this user
-    const tenantCompanies = await platformQuery<{ slug: string; database_name: string }>(
-        `SELECT slug, database_name FROM tblCompany WHERE status = 'ACTIVE' AND database_name != ?`,
+    const tenantCompanies = await platformQuery<Record<string, unknown>>(
+        `SELECT * FROM tblCompany WHERE status = 'ACTIVE' AND database_name != ?`,
         [platformDatabaseName()],
     );
     for (const t of tenantCompanies) {
+        const mapped = mapCompanyRow(t);
+        const databaseName = String(t.database_name ?? '');
+        if (!databaseName || !mapped.slug) continue;
         try {
-            const tPool = poolForDatabase(t.database_name);
+            const tPool = poolForDatabase(databaseName);
             const [rows] = await tPool.query<RowDataPacket[]>(
                 isEmail
                     ? 'SELECT userID AS id FROM tblUser WHERE email = ? AND deleted_at IS NULL LIMIT 1'
@@ -145,8 +152,8 @@ export async function findTenantForIdentifier(identifier: string): Promise<{ sco
             );
             if (rows && rows.length > 0) {
                 return {
-                    scope: { pool: tPool, database: t.database_name, slug: t.slug },
-                    slug: t.slug,
+                    scope: { pool: tPool, database: databaseName, slug: mapped.slug, name: mapped.name },
+                    slug: mapped.slug,
                 };
             }
         } catch {
@@ -154,6 +161,7 @@ export async function findTenantForIdentifier(identifier: string): Promise<{ sco
         }
     }
 
+    if (inPlatform) return null;
     return null;
 }
 

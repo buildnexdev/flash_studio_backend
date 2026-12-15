@@ -8,7 +8,7 @@ import { applyPageRules, matchPageRequest, type PageRule } from '../config/pages
 import { ROLE_LEVEL, ROLE_PERMISSIONS, primaryRole, type Permission, type RoleCode } from '../config/rbac.js';
 import { currentDatabaseKey, currentStudioName, currentStudioSlug, execute, query, queryOne, runInTenant } from '../db/pool.js';
 import { resolveTenant } from '../modules/companies/companies.service.js';
-import { resolveOperatingCompany } from '../modules/companies/operating-company.js';
+import { preferCompanyName, resolveOperatingCompany } from '../modules/companies/operating-company.js';
 import { forbidden, unauthorized } from '../utils/errors.js';
 
 export interface AuthUser {
@@ -157,7 +157,7 @@ export async function loadAuthUser(userId: number): Promise<AuthUser | null> {
     const user: AuthUser = {
         id: row.id,
         companyId: clonedOntoSeed ? operating.id : row.company_id,
-        companyName: currentStudioName() || operating?.name || row.company_name || null,
+        companyName: preferCompanyName(operating?.name, currentStudioName(), row.company_name) || null,
         companySlug: currentStudioSlug() || operating?.slug || row.company_slug || null,
         companyLogoUrl: row.company_logo_url ?? null,
         name: row.name,
