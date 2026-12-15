@@ -10,6 +10,7 @@ export interface OperatingCompany {
     city: string | null;
     about_us: string | null;
     is_primary: number;
+    status: string;
 }
 
 export function companyPathSlug(name: string) {
@@ -73,7 +74,12 @@ export function mapCompanyRow(row: Record<string, unknown>): OperatingCompany {
         city: str(row, 'city'),
         about_us: str(row, 'about_us', 'aboutus'),
         is_primary: num(row, 'is_primary', 'isprimary'),
+        status: (str(row, 'status') || 'ACTIVE').toUpperCase(),
     };
+}
+
+export function isActiveCompany(row: Pick<OperatingCompany, 'status'> | null | undefined) {
+    return String(row?.status || 'ACTIVE').toUpperCase() === 'ACTIVE';
 }
 
 const listCache = new Map<string, { rows: OperatingCompany[]; expires: number }>();
@@ -104,23 +110,25 @@ export async function resolveOperatingCompany(): Promise<OperatingCompany | null
     }
     if (!companies.length) return null;
 
-    const match =
-        companies.find((row) => row.slug?.toLowerCase() === slug) ||
-        companies.find((row) => row.name && companyPathSlug(row.name) === slug) ||
-        companies.find((row) => brand && row.name.trim().toLowerCase() === brand.toLowerCase());
-    if (match?.name) return match;
+    const active = companies.filter(isActiveCompany);
+    const pool = active.length ? active : companies;
 
-    const own = companies.filter((row) => row.name && !isSeedStudioName(row.name));
-    if (slug && own.length) {
+    const match =
+        pool.find((row) => row.slug?.toLowerCase() === slug && isActiveCompany(row)) ||
+        pool.find((row) => row.name && companyPathSlug(row.name) === slug) ||
+        pool.find((row) => brand && row.name.trim().toLowerCase() === brand.toLowerCase());
+    if (match?.name && isActiveCompany(match)) return match;
+
+    const own = pool.filter((row) => row.name && !isSeedStudioName(row.name));
+    if (own.length) {
         return own.sort((a, b) => Number(b.is_primary) - Number(a.is_primary) || b.id - a.id)[0];
     }
-    if (own.length === 1) return own[0];
-    return companies.find((row) => row.is_primary) || companies[0] || null;
+    return pool.find((row) => row.is_primary) || pool[0] || null;
 }
 
 export function preferCompanyName(...names: Array<string | null | undefined>): string {
     const trimmed = names.map((value) => String(value || '').trim()).filter(Boolean);
-    const real = trimmed.filter((value) => !isPlaceholderStudioName(value));
+    const real = trimmed.filter((value) => !isPlaceholderStudioName(value) && !isSeedStudioName(value));
     return real[0] || trimmed[0] || '';
 }
 

@@ -216,7 +216,7 @@ export async function getSettings(companyId?: number | null): Promise<Settings> 
         caches.set(cacheKey, { value: merged, expires: Date.now() + 15_000 });
         merged = structuredClone(merged);
     }
-    const brand = preferCompanyName(operating?.name, currentStudioName(), merged.studio.name);
+    const brand = preferCompanyName(currentStudioName(), operating?.name, merged.studio.name);
     merged.studio = { ...merged.studio, name: brand };
     if (brand && (!merged.gallery.watermarkText.trim() || isPlaceholderStudioName(merged.gallery.watermarkText))) {
         merged.gallery = { ...merged.gallery, watermarkText: brand };

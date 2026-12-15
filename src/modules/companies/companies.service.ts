@@ -101,39 +101,6 @@ export async function findTenantForIdentifier(identifier: string): Promise<{ sco
     const phoneWithout91 = cleanPhone.replace(/^(\+?91)/, '');
     const isEmail = key.includes('@');
 
-    // Prefer a tenant studio over a cloned FlashLight user that still exists on the platform DB.
-    const inPlatform = await platformQueryOne<{ id: number }>(
-        isEmail
-            ? 'SELECT id FROM tblUser WHERE email = ? AND deleted_at IS NULL LIMIT 1'
-            : 'SELECT id FROM tblUser WHERE (phone = ? OR phone = ? OR phone = ? OR (? = ? AND email = ?)) AND deleted_at IS NULL LIMIT 1',
-        isEmail
-            ? [key.toLowerCase()]
-            : [cleanPhone, `+91${phoneWithout91}`, phoneWithout91, cleanPhone, '9000000001', 'admin@photolab.test'],
-    );
-
-    // Check if identifier directly matches a registered studio in tblCompany (owner email or phone)
-    const company = await platformQueryOne<Record<string, unknown>>(
-        `SELECT * FROM tblCompany
-          WHERE status = 'ACTIVE'
-            AND (email = ? OR owner_email = ? OR phone = ? OR phone = ? OR phone = ?)
-          ORDER BY (database_name = ?) ASC, id DESC
-          LIMIT 1`,
-        [key.toLowerCase(), key.toLowerCase(), key, cleanPhone, phoneWithout91, platformDatabaseName()],
-    );
-    if (company) {
-        const mapped = mapCompanyRow(company);
-        const databaseName = String(company.database_name ?? '');
-        return {
-            scope: {
-                pool: poolForDatabase(databaseName),
-                database: databaseName,
-                slug: mapped.slug,
-                name: mapped.name,
-            },
-            slug: mapped.slug || companyPathSlug(mapped.name),
-        };
-    }
-
     const tenantCompanies = await platformQuery<Record<string, unknown>>(
         `SELECT * FROM tblCompany WHERE status = 'ACTIVE' AND database_name != ?`,
         [platformDatabaseName()],
@@ -161,7 +128,38 @@ export async function findTenantForIdentifier(identifier: string): Promise<{ sco
         }
     }
 
-    if (inPlatform) return null;
+    const company = await platformQueryOne<Record<string, unknown>>(
+        `SELECT * FROM tblCompany
+          WHERE status = 'ACTIVE'
+            AND (email = ? OR owner_email = ? OR phone = ? OR phone = ? OR phone = ?)
+          ORDER BY (database_name = ?) ASC, id DESC
+          LIMIT 1`,
+        [key.toLowerCase(), key.toLowerCase(), key, cleanPhone, phoneWithout91, platformDatabaseName()],
+    );
+    if (company) {
+        const mapped = mapCompanyRow(company);
+        const databaseName = String(company.database_name ?? '');
+        if (databaseName) {
+            const tPool = poolForDatabase(databaseName);
+            try {
+                const [rows] = await tPool.query<RowDataPacket[]>(
+                    isEmail
+                        ? 'SELECT userID AS id FROM tblUser WHERE email = ? AND deleted_at IS NULL LIMIT 1'
+                        : 'SELECT userID AS id FROM tblUser WHERE (phone = ? OR phone = ? OR phone = ?) AND deleted_at IS NULL LIMIT 1',
+                    isEmail ? [key.toLowerCase()] : [cleanPhone, `+91${phoneWithout91}`, phoneWithout91],
+                );
+                if (rows?.length) {
+                    return {
+                        scope: { pool: tPool, database: databaseName, slug: mapped.slug, name: mapped.name },
+                        slug: mapped.slug || companyPathSlug(mapped.name),
+                    };
+                }
+            } catch {
+                // Fall through to platform login.
+            }
+        }
+    }
+
     return null;
 }
 

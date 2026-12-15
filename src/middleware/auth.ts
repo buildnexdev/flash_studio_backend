@@ -150,14 +150,15 @@ export async function loadAuthUser(userId: number): Promise<AuthUser | null> {
     }
     const pageRules = fullAccess ? new Map<string, PageRule>() : await loadPageRules(userId);
     const operating = await resolveOperatingCompany();
+    const brand = preferCompanyName(currentStudioName(), operating?.name, row.company_name);
     const clonedOntoSeed =
         operating &&
         /flash\s*light/i.test(row.company_name || '') &&
-        !/flash\s*light/i.test(operating.name);
+        !/flash\s*light/i.test(brand || operating.name);
     const user: AuthUser = {
         id: row.id,
         companyId: clonedOntoSeed ? operating.id : row.company_id,
-        companyName: preferCompanyName(operating?.name, currentStudioName(), row.company_name) || null,
+        companyName: brand || null,
         companySlug: currentStudioSlug() || operating?.slug || row.company_slug || null,
         companyLogoUrl: row.company_logo_url ?? null,
         name: row.name,

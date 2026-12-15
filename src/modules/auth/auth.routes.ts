@@ -83,23 +83,17 @@ router.post(
     authLimiter,
     validate(z.object({ identifier: z.string().trim().min(3).max(190), password: z.string().min(1).max(200), studio: z.string().trim().max(80).optional() })),
     asyncHandler(async (req, res) => {
-        let slug = (req.body.studio as string | undefined)?.trim().toLowerCase() ?? '';
-        if (!slug) {
-            const headerSlug = typeof req.headers['x-studio-slug'] === 'string' ? req.headers['x-studio-slug'].trim().toLowerCase() : '';
-            const cookieSlug = typeof req.cookies?.[STUDIO_COOKIE] === 'string' ? req.cookies[STUDIO_COOKIE].trim().toLowerCase() : '';
-            slug = headerSlug || cookieSlug;
-        }
+        // Never trust a leftover FlashLight cookie/header. Resolve the studio from this login.
+        const requestedSlug = (req.body.studio as string | undefined)?.trim().toLowerCase() ?? '';
+        const detected = await findTenantForIdentifier(req.body.identifier);
 
         let tenantScope: TenantScope;
-        if (slug) {
-            tenantScope = await resolveTenant(slug);
+        if (detected) {
+            tenantScope = detected.scope;
+        } else if (requestedSlug) {
+            tenantScope = await resolveTenant(requestedSlug);
         } else {
-            const detected = await findTenantForIdentifier(req.body.identifier);
-            if (detected) {
-                tenantScope = detected.scope;
-            } else {
-                tenantScope = { pool, database: platformDatabaseName(), slug: null };
-            }
+            tenantScope = { pool, database: platformDatabaseName(), slug: null };
         }
 
         await runInTenant(tenantScope, async () => {

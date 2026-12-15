@@ -38,6 +38,8 @@ function slugFromRequest(req: Request): string | null {
 
 /** Point this request at the studio database named by the access token, header, or cookie. */
 export function bindTenant(req: Request, _res: Response, next: NextFunction): void {
+    const path = req.path || req.url || '';
+    if (path.includes('/api/auth/login')) return next();
     const slug = slugFromRequest(req);
     if (!slug) return next();
     resolveTenant(slug)
@@ -46,7 +48,8 @@ export function bindTenant(req: Request, _res: Response, next: NextFunction): vo
         })
         .catch((err: unknown) => {
             const errno = (err as { errno?: number }).errno;
-            if (errno === 1146) return next();
+            const status = err instanceof AppError ? err.status : 0;
+            if (errno === 1146 || status === 403 || status === 404) return next();
             next(err instanceof AppError ? err : err);
         });
 }
