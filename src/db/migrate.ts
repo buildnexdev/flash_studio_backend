@@ -90,7 +90,7 @@ export async function runMigrations(options: { reset?: boolean; log?: boolean; d
         const [rows] = await server.query('SELECT name FROM tblSchemaMigration');
         const applied = new Set((rows as { name: string }[]).map((r) => r.name));
         const pkByTable = await loadPrimaryKeyColumns(server);
-        const files = (await readdir(migrationsDir)).filter((f) => f.endsWith('.sql')).sort();
+        const files = (await readdir(migrationsDir)).filter((f) => f.endsWith('.sql') && !f.includes('.down.')).sort();
         const ran: string[] = [];
         for (const file of files) {
             if (applied.has(file)) continue;

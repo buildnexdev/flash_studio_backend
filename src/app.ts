@@ -41,6 +41,7 @@ import companyPublicRoutes from './modules/companies/companies.public.routes.js'
 import ticketRoutes from './modules/tickets/tickets.routes.js';
 import { cryptoToolRouter } from './modules/system/crypto-tool.routes.js';
 import { financeRouter } from './modules/finance/finance.routes.js';
+import subscriptionRoutes from './modules/subscriptions/subscription.routes.js';
 
 function isOriginAllowed(origin: string | undefined): boolean {
     if (!origin) return true;
@@ -225,6 +226,7 @@ export function createApp() {
     app.use('/api/downloads', downloadsRouter);
     app.use('/api/invoices', invoicesRouter);
     app.use('/api/payments', paymentRoutes);
+    app.use('/api/subscriptions', subscriptionRoutes);
     app.use('/api/proofs', proofsRouter);
     app.use('/api/printing', printingRouter);
     app.use('/api/delivery', deliveryRouter);

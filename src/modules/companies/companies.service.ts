@@ -35,6 +35,59 @@ export interface CompanyRequestInput {
     notes?: string | null;
 }
 
+export const STUDIO_APP_LOGIN_URL = 'https://studio.buildnexdev.in/login';
+export const SIGNUP_NOTIFY_EMAIL = 'buildnexdev@gmail.com';
+
+export const STUDIO_PLANS = {
+    starter: {
+        id: 'starter',
+        name: 'Starter',
+        amountInr: 799,
+        storageGb: 40,
+        bandwidthGb: 25,
+        prioritySupport: false,
+    },
+    professional: {
+        id: 'professional',
+        name: 'Professional',
+        amountInr: 1399,
+        storageGb: 100,
+        bandwidthGb: 60,
+        prioritySupport: true,
+    },
+    business: {
+        id: 'business',
+        name: 'Business',
+        amountInr: 2499,
+        storageGb: 200,
+        bandwidthGb: 120,
+        prioritySupport: true,
+    },
+} as const;
+
+/** Older Framedesk plan ids still map onto the current catalog. */
+export const LEGACY_STUDIO_PLAN_IDS = {
+    studio: 'professional',
+    unlimited: 'business',
+} as const;
+
+export function resolveStudioPlanId(id: string): StudioPlanId {
+    if (id in STUDIO_PLANS) return id as StudioPlanId;
+    if (id in LEGACY_STUDIO_PLAN_IDS) return LEGACY_STUDIO_PLAN_IDS[id as keyof typeof LEGACY_STUDIO_PLAN_IDS];
+    return 'starter';
+}
+
+export type StudioPlanId = keyof typeof STUDIO_PLANS;
+
+export interface StudioRegisterInput {
+    companyName: string;
+    ownerName: string;
+    phone: string;
+    email: string;
+    city?: string | null;
+    planId: StudioPlanId | 'studio' | 'unlimited';
+}
+
 const slugify = (name: string) =>
     name
         .toLowerCase()
@@ -404,6 +457,57 @@ export async function createCompanyRequest(input: CompanyRequestInput) {
         [input.companyName.trim(), cleanPhone, input.email.trim().toLowerCase(), input.notes?.trim() || null],
     );
     return { id: res.insertId, companyName: input.companyName.trim() };
+}
+
+export async function registerStudioFromSite(input: StudioRegisterInput) {
+    const plan = STUDIO_PLANS[resolveStudioPlanId(input.planId)];
+    const trialDays = 15;
+    const limits = `${plan.storageGb} GB storage, ${plan.bandwidthGb} GB monthly photo delivery`;
+    const notes = [
+        `Owner: ${input.ownerName.trim()}`,
+        input.city?.trim() ? `City: ${input.city.trim()}` : '',
+        `Plan: ${plan.name} — ₹${plan.amountInr}/month`,
+        `Limits: ${limits}`,
+        `Trial: ${trialDays} days free, then pay to continue`,
+        `Login after activation: ${STUDIO_APP_LOGIN_URL}`,
+        'Source: Framedesk website',
+    ]
+        .filter(Boolean)
+        .join('\n');
+
+    const saved = await createCompanyRequest({
+        companyName: input.companyName,
+        phone: input.phone,
+        email: input.email,
+        notes,
+    });
+
+    const mailBody = [
+        'A studio registered on Framedesk.',
+        '',
+        `Company: ${input.companyName.trim()}`,
+        `Owner: ${input.ownerName.trim()}`,
+        `Email: ${input.email.trim().toLowerCase()}`,
+        `Phone: ${input.phone.replace(/\D/g, '').slice(-10)}`,
+        input.city?.trim() ? `City: ${input.city.trim()}` : '',
+        `Plan: ${plan.name} (₹${plan.amountInr}/month)`,
+        `Usage: ${limits}`,
+        `Trial: ${trialDays} days free`,
+        `Login URL: ${STUDIO_APP_LOGIN_URL}`,
+        `Request id: ${saved.id}`,
+    ]
+        .filter(Boolean)
+        .join('\n');
+
+    const mail = await sendEmail(SIGNUP_NOTIFY_EMAIL, `Framedesk signup: ${input.companyName.trim()}`, mailBody, STUDIO_APP_LOGIN_URL);
+
+    return {
+        ...saved,
+        plan,
+        trialDays,
+        loginUrl: STUDIO_APP_LOGIN_URL,
+        mailSent: mail.sent,
+    };
 }
 
 export async function listCompanyRequests() {

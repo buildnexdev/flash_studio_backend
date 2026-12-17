@@ -87,6 +87,15 @@ class LocalStorage implements StorageDriver {
 
 export const signLocal = (key: string, exp: number, dn: string) => hmacHex(`files:${config.APP_SECRET}`, `${key}|${exp}|${dn}`);
 
+/** Always serve through /api/files so delivery bytes can be counted. Used for originals, previews, and edits. */
+export function deliveryUrl(key: string, opts: SignOptions = {}): string {
+    const exp = Math.ceil((Math.floor(Date.now() / 1000) + (opts.ttlSeconds ?? config.SIGNED_URL_TTL_SECONDS)) / 300) * 300;
+    const dn = opts.downloadName ? safeName(opts.downloadName) : '';
+    const sig = signLocal(key, exp, dn);
+    const qs = new URLSearchParams({ exp: String(exp), sig, ...(dn ? { dn } : {}), track: '1' });
+    return `${config.BACKEND_URL}/api/files/${assertSafeKey(key).split('/').map(encodeURIComponent).join('/')}?${qs}`;
+}
+
 export function verifyLocalSignature(key: string, exp: number, dn: string, sig: string): boolean {
     if (!Number.isFinite(exp) || exp < Math.floor(Date.now() / 1000)) return false;
     return safeEqual(signLocal(key, exp, dn), sig);

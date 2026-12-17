@@ -7,7 +7,9 @@ import { execute, query, queryOne } from '../../db/pool.js';
 import { inspectImage, makeVariants, normalizeJpeg } from '../../lib/images.js';
 import { JobQueue } from '../../lib/job-queue.js';
 import { emitTo, rooms } from '../../lib/realtime.js';
-import { storage } from '../../lib/storage.js';
+import { companyEventKey } from '../../lib/storageKeys.js';
+import { deliveryUrl, storage } from '../../lib/storage.js';
+import { assertCanUpload } from '../subscriptions/subscription.service.js';
 import { hasPermission, type AuthUser } from '../../middleware/auth.js';
 import { sha256, uuid } from '../../utils/crypto.js';
 import { toSqlDateTime } from '../../utils/dates.js';
@@ -31,8 +33,18 @@ const EXT: Record<string, string> = { jpeg: '.jpg', png: '.png', webp: '.webp', 
 const lastNewPhotoNotice = new Map<number, number>();
 
 async function processPhoto(photoId: number): Promise<void> {
-    const p = await queryOne<{ id: number; event_id: number; gallery_id: number; original_key: string; edited_key: string | null; is_published: number; status: PhotoStatus }>(
-        'SELECT id, event_id, gallery_id, original_key, edited_key, is_published, status FROM tblPhoto WHERE id = ? AND deleted_at IS NULL',
+    const p = await queryOne<{
+        id: number;
+        event_id: number;
+        gallery_id: number;
+        company_id: number | null;
+        original_key: string;
+        edited_key: string | null;
+        is_published: number;
+        status: PhotoStatus;
+        size_bytes: number;
+    }>(
+        'SELECT id, event_id, gallery_id, company_id, original_key, edited_key, is_published, status, size_bytes FROM tblPhoto WHERE id = ? AND deleted_at IS NULL',
         [photoId],
     );
     if (!p) return;
@@ -56,9 +68,22 @@ async function processPhoto(photoId: number): Promise<void> {
             previewSize: gs.previewSize,
             thumbSize: gs.thumbSize,
         });
-        const base = `events/${p.event_id}/previews/${uuid()}`;
-        const previewKey = `${base}.jpg`;
-        const thumbKey = `${base}_t.jpg`;
+        const ev = await queryOne<{ event_date: string | null; company_id: number | null }>('SELECT event_date, company_id FROM tblEvent WHERE id = ?', [p.event_id]);
+        const companyId = p.company_id ?? ev?.company_id ?? 1;
+        const previewKey = companyEventKey({
+            companyId,
+            eventId: p.event_id,
+            eventDate: ev?.event_date,
+            kind: 'previews',
+            fileName: `${uuid()}.jpg`,
+        });
+        const thumbKey = companyEventKey({
+            companyId,
+            eventId: p.event_id,
+            eventDate: ev?.event_date,
+            kind: 'thumbs',
+            fileName: `${uuid()}.jpg`,
+        });
         await storage.put(previewKey, variants.preview, 'image/jpeg');
         await storage.put(thumbKey, variants.thumb, 'image/jpeg');
 
@@ -71,7 +96,11 @@ async function processPhoto(photoId: number): Promise<void> {
             : Number(p.is_published) === 1
               ? 1
               : 0;
-        await execute(`UPDATE tblPhoto SET preview_key = ?, thumb_key = ?, is_published = ?${isFirstPass ? ", status = 'PREVIEW'" : ''}, processing_error = NULL WHERE id = ?`, [previewKey, thumbKey, publish, photoId]);
+        const stored = Number(p.size_bytes ?? 0) + variants.preview.length + variants.thumb.length;
+        await execute(
+            `UPDATE tblPhoto SET preview_key = ?, thumb_key = ?, stored_bytes = ?, is_published = ?${isFirstPass ? ", status = 'PREVIEW'" : ''}, processing_error = NULL WHERE id = ?`,
+            [previewKey, thumbKey, stored, publish, photoId],
+        );
         for (const k of [old?.preview_key, old?.thumb_key]) if (k) await storage.delete(k).catch(() => undefined);
 
         if (isFirstPass) {
@@ -155,7 +184,7 @@ export interface UploadResult {
 export async function uploadPhotos(files: Express.Multer.File[], meta: UploadMeta, actor: AuthUser, ctx: AuditContext): Promise<UploadResult[]> {
     if (!files.length) throw badRequest('Choose at least one photo.', [{ field: 'files', message: 'Required' }]);
     await assertEventAccess(actor, meta.eventId, 'work');
-    const event = await queryOne<{ id: number; status: string; company_id: number | null }>('SELECT id, status, company_id FROM tblEvent WHERE id = ? AND deleted_at IS NULL', [meta.eventId]);
+    const event = await queryOne<{ id: number; status: string; company_id: number | null; event_date: string | null }>('SELECT id, status, company_id, event_date FROM tblEvent WHERE id = ? AND deleted_at IS NULL', [meta.eventId]);
     if (!event) throw notFound('Event');
     const isManager = hasPermission(actor, 'photos.manage', 'events.manage');
     if (event.status === 'CANCELLED') throw conflict('This event was cancelled.');
@@ -168,6 +197,8 @@ export async function uploadPhotos(files: Express.Multer.File[], meta: UploadMet
     }
 
     const companyId = actor.companyId ?? event.company_id ?? 1;
+    const incoming = files.reduce((s, f) => s + (f.size || 0), 0);
+    await assertCanUpload(companyId, incoming);
     const results: UploadResult[] = [];
     for (const [i, file] of files.entries()) {
         const clientUploadId = meta.clientUploadIds?.[i]?.slice(0, 64) || null;
@@ -188,12 +219,19 @@ export async function uploadPhotos(files: Express.Multer.File[], meta: UploadMet
                 results.push({ fileName: file.originalname, ok: true, photoId: dup.id, duplicate: true, clientUploadId });
                 continue;
             }
-            const key = `events/${meta.eventId}/originals/${uuid()}${EXT[info.format] ?? path.extname(file.originalname).toLowerCase()}`;
+            await assertCanUpload(companyId, file.size);
+            const key = companyEventKey({
+                companyId,
+                eventId: meta.eventId,
+                eventDate: event.event_date,
+                kind: 'originals',
+                fileName: `${uuid()}${EXT[info.format] ?? path.extname(file.originalname).toLowerCase()}`,
+            });
             await storage.put(key, file.buffer, info.mime);
             const res = await execute(
-                `INSERT INTO tblPhoto (company_id, event_id, gallery_id, album_id, uploaded_by, client_upload_id, camera_label, file_name, mime_type, size_bytes, checksum, width, height, original_key)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-                [companyId, meta.eventId, gallery.id, meta.albumId ?? null, actor.id, clientUploadId, meta.cameraLabel ?? null, file.originalname.slice(0, 255), info.mime, file.size, checksum, info.width, info.height, key],
+                `INSERT INTO tblPhoto (company_id, event_id, gallery_id, album_id, uploaded_by, client_upload_id, camera_label, file_name, mime_type, size_bytes, stored_bytes, checksum, width, height, original_key)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                [companyId, meta.eventId, gallery.id, meta.albumId ?? null, actor.id, clientUploadId, meta.cameraLabel ?? null, file.originalname.slice(0, 255), info.mime, file.size, file.size, checksum, info.width, info.height, key],
             );
             const e = info.exif;
             await execute(
@@ -321,10 +359,10 @@ export async function getPhotoForStaff(id: number, actor: AuthUser) {
     return {
         ...rest,
         comments,
-        preview_url: preview_key ? await storage.signedUrl(preview_key) : null,
+        preview_url: preview_key ? deliveryUrl(preview_key) : null,
         thumb_url: thumb_key ? await storage.signedUrl(thumb_key) : null,
-        original_url: canOriginal ? await storage.signedUrl(original_key, { downloadName: p.file_name }) : null,
-        edited_url: canOriginal && edited_key ? await storage.signedUrl(edited_key, { downloadName: `edited_${p.file_name.replace(/\.\w+$/, '')}.jpg` }) : null,
+        original_url: canOriginal ? deliveryUrl(original_key, { downloadName: p.file_name }) : null,
+        edited_url: canOriginal && edited_key ? deliveryUrl(edited_key, { downloadName: `edited_${p.file_name.replace(/\.\w+$/, '')}.jpg` }) : null,
     };
 }
 
@@ -441,7 +479,14 @@ export async function editorQueue(editorId: number, status?: PhotoStatus) {
 
 /** Editor uploads the retouched version; previews are regenerated from it. */
 export async function uploadEdited(photoId: number, file: Express.Multer.File, actor: AuthUser, ctx: AuditContext) {
-    const p = await queryOne<{ id: number; event_id: number; editor_id: number | null; edited_key: string | null; status: PhotoStatus }>('SELECT id, event_id, editor_id, edited_key, status FROM tblPhoto WHERE id = ? AND deleted_at IS NULL', [photoId]);
+    const p = await queryOne<{
+        id: number;
+        event_id: number;
+        company_id: number | null;
+        editor_id: number | null;
+        edited_key: string | null;
+        status: PhotoStatus;
+    }>('SELECT id, event_id, company_id, editor_id, edited_key, status FROM tblPhoto WHERE id = ? AND deleted_at IS NULL', [photoId]);
     if (!p) throw notFound('Photo');
     if (p.editor_id !== actor.id && !hasPermission(actor, 'photos.manage')) throw forbidden('This photo is not in your editing queue.');
     try {
@@ -449,7 +494,16 @@ export async function uploadEdited(photoId: number, file: Express.Multer.File, a
     } catch (err) {
         throw badRequest((err as Error).message);
     }
-    const key = `events/${p.event_id}/edited/${uuid()}.jpg`;
+    const ev = await queryOne<{ event_date: string | null; company_id: number | null }>('SELECT event_date, company_id FROM tblEvent WHERE id = ?', [p.event_id]);
+    const companyId = p.company_id ?? ev?.company_id ?? actor.companyId ?? 1;
+    await assertCanUpload(companyId, file.size);
+    const key = companyEventKey({
+        companyId,
+        eventId: p.event_id,
+        eventDate: ev?.event_date,
+        kind: 'edits',
+        fileName: `${uuid()}.jpg`,
+    });
     await storage.put(key, await normalizeJpeg(file.buffer, 6000, 92), 'image/jpeg');
     await execute("UPDATE tblPhoto SET edited_key = ?, status = 'EDITED' WHERE id = ?", [key, photoId]);
     if (p.edited_key) await storage.delete(p.edited_key).catch(() => undefined);
@@ -555,7 +609,7 @@ export async function openGalleryPhoto(access: GalleryAccess, user: AuthUser | u
         width: p.width,
         height: p.height,
         album_id: p.album_id,
-        preview_url: await storage.signedUrl(p.preview_key),
+        preview_url: deliveryUrl(p.preview_key),
         price: p.price ?? access.gallery.photo_price ?? pricing.photoDownload,
         purchased: entitled.has(p.id),
         favourite: !!fav,

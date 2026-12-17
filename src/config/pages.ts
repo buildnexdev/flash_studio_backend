@@ -28,6 +28,7 @@ export const PAGES: PageDef[] = [
     { key: 'coupons', label: 'Coupons', group: 'Master', view: ['pricing.manage'], manage: ['pricing.manage'], api: ['/api/catalog/coupons'] },
     { key: 'website', label: 'Website content', group: 'Master', view: ['pricing.manage'], manage: ['pricing.manage'], api: ['/api/catalog/portfolio', '/api/catalog/testimonials'] },
     { key: 'settings', label: 'Settings', group: 'Master', view: ['settings.manage'], manage: ['settings.manage'], api: ['/api/settings'] },
+    { key: 'subscription', label: 'Subscription', group: 'Master', view: ['settings.manage', 'dashboard.view'], manage: ['settings.manage', 'payments.manage'], api: ['/api/subscriptions'] },
     { key: 'audit', label: 'Audit logs', group: 'Master', view: ['audit.view'], manage: [], api: ['/api/audit-logs'] },
     { key: 'bookings', label: 'Bookings', group: 'Operation', view: ['bookings.view'], manage: ['bookings.manage'], api: ['/api/bookings'] },
     { key: 'events', label: 'Events', group: 'Operation', view: ['events.view'], manage: ['events.manage', 'staff.assign'], api: ['/api/events'] },

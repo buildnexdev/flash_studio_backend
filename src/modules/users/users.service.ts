@@ -11,6 +11,7 @@ import { badRequest, conflict, forbidden, notFound } from '../../utils/errors.js
 import { likeTerm, offsetOf, orderBy, paged } from '../../utils/pagination.js';
 import { audit, type AuditContext } from '../audit/audit.service.js';
 import { hashPassword } from '../auth/auth.service.js';
+import { assertCanAddStaff } from '../subscriptions/subscription.service.js';
 
 export interface UserFilter {
     page: number;
@@ -166,6 +167,8 @@ export async function createUser(input: StaffInput, actorRoles: RoleCode[], ctx:
     const dup = await queryOne('SELECT id FROM tblUser WHERE email = ? OR (? IS NOT NULL AND phone = ?)', [input.email, input.phone ?? null, input.phone ?? null]);
     if (dup) throw conflict('A user with this email or phone already exists.');
     const hash = await hashPassword(input.password);
+    const companyForQuota = ctx.companyId ?? (await primaryCompanyId());
+    if (input.roles.some((r) => STAFF_ROLES.includes(r))) await assertCanAddStaff(companyForQuota);
     const id = await withTransaction(async (conn) => {
         const companyId = ctx.companyId ?? (await primaryCompanyId(conn));
         const primaryRole = await queryOne<{ id: number }>('SELECT id FROM tblRole WHERE code = ?', [input.roles[0]], conn);

@@ -6,7 +6,17 @@ import { publicFormLimiter } from '../../middleware/rate-limit.js';
 import { validate } from '../../middleware/validate.js';
 import { asyncHandler, ok } from '../../utils/http.js';
 import { email, password, phone } from '../../utils/schemas.js';
-import { COMPANY_MODULES, checkRegistrationPhone, completeCompanySignup, createCompanyRequest, devpayCompanyCheckout, findCompanyDuplicates, startCompanyCheckout } from './companies.service.js';
+import {
+    COMPANY_MODULES,
+    STUDIO_PLANS,
+    checkRegistrationPhone,
+    completeCompanySignup,
+    createCompanyRequest,
+    devpayCompanyCheckout,
+    findCompanyDuplicates,
+    registerStudioFromSite,
+    startCompanyCheckout,
+} from './companies.service.js';
 
 const router = Router();
 const moduleCode = z.enum(['asset', 'staff', 'event', 'report', 'ecommerce']);
@@ -91,6 +101,36 @@ router.post(
     ),
     asyncHandler(async (req, res) => {
         ok(res, await completeCompanySignup(req.body), 'Your company is registered.');
+    }),
+);
+
+router.get(
+    '/plans',
+    asyncHandler(async (_req, res) => {
+        ok(res, { trialDays: 15, loginUrl: 'https://studio.buildnexdev.in/login', plans: Object.values(STUDIO_PLANS) });
+    }),
+);
+
+router.post(
+    '/register-studio',
+    publicFormLimiter,
+    validate(
+        z.object({
+            companyName: z.string().trim().min(2, 'Enter company name').max(150),
+            ownerName: z.string().trim().min(2, 'Enter owner name').max(120),
+            phone: z.string().trim().regex(/^\d{10}$/, 'Enter a 10-digit phone number'),
+            email,
+            city: z.string().trim().max(80).optional().nullable(),
+            planId: z.enum(['starter', 'professional', 'business', 'studio', 'unlimited']),
+        }),
+    ),
+    asyncHandler(async (req, res) => {
+        const result = await registerStudioFromSite(req.body);
+        ok(
+            res,
+            result,
+            `Company registered. You have 15 days free. After that, pay for the ${result.plan.name} plan. Login at ${result.loginUrl}`,
+        );
     }),
 );
 

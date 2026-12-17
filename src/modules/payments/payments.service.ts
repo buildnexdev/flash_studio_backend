@@ -16,6 +16,7 @@ import { ensureEventQr } from '../galleries/galleries.service.js';
 import { notifyCustomer, notifyStaff } from '../notifications/notifications.service.js';
 import { fulfilPaidOrder, inclusiveTax, notifyPrintTeam, type OrderType } from '../orders/orders.service.js';
 import { getSetting } from '../settings/settings.service.js';
+import { applySubscriptionWebhook } from '../subscriptions/subscription.service.js';
 
 export const PAYMENT_PURPOSES = ['ADVANCE', 'BALANCE', 'PHOTO_PURCHASE', 'PACKAGE', 'HD_UNLOCK', 'PRINT', 'ALBUM'] as const;
 export type PaymentPurpose = (typeof PAYMENT_PURPOSES)[number];
@@ -235,6 +236,8 @@ export async function verifyPayment(user: AuthUser, input: { paymentId: number; 
 export async function handleWebhook(rawBody: Buffer, signature: string) {
     if (!paymentProvider.verifyWebhook(rawBody, signature)) throw forbidden('Invalid webhook signature');
     const event = JSON.parse(rawBody.toString('utf8')) as { event: string; payload: any };
+    const subHit = await applySubscriptionWebhook(event, { ...systemCtx, userAgent: 'payment-webhook' });
+    if (subHit.handled) return subHit;
     const entity = event.payload?.payment?.entity ?? event.payload?.refund?.entity;
     const orderId: string | undefined = event.payload?.payment?.entity?.order_id;
     const ctx = { ...systemCtx, userAgent: 'payment-webhook' };

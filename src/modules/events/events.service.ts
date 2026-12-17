@@ -16,6 +16,7 @@ import { ensureEventQr, galleryLinkUrl, galleryUrl } from '../galleries/gallerie
 import { decrypt } from '../../utils/crypto.js';
 import { qrDataUrl } from '../../lib/qr.js';
 import { getSetting } from '../settings/settings.service.js';
+import { assertCanCreateEvent } from '../subscriptions/subscription.service.js';
 import { assertSlotFree, findSlotClashes, type SlotInput } from './availability.js';
 
 export const EVENT_STATUSES = ['UPCOMING', 'LIVE', 'UPLOADING', 'PROCESSING', 'COMPLETED', 'CANCELLED'] as const;
@@ -72,6 +73,7 @@ export async function createEvent(input: EventInput, ctx: AuditContext, conn?: P
         const customer = await queryOne<{ id: number; company_id: number | null }>('SELECT id, company_id FROM tblCustomer WHERE id = ? AND deleted_at IS NULL', [input.customerId], db);
         if (!customer) throw badRequest('Customer not found.', [{ field: 'customerId', message: 'Not found' }]);
         const companyId = input.companyId ?? ctx.companyId ?? customer.company_id ?? 1;
+        await assertCanCreateEvent(companyId);
         if (!input.force) {
             await assertSlotFree({ eventDate: input.eventDate, startTime: input.startTime, endTime: input.endTime, excludeBookingId: input.bookingId ?? null, companyId }, db);
         }

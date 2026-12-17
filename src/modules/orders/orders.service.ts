@@ -3,7 +3,7 @@
 // Last Edited : 06-10-2026
 import type { PoolConnection } from 'mysql2/promise';
 import { execute, json, query, queryOne, withTransaction } from '../../db/pool.js';
-import { storage } from '../../lib/storage.js';
+import { deliveryUrl, storage } from '../../lib/storage.js';
 import { hasPermission, type AuthUser } from '../../middleware/auth.js';
 import { badRequest, conflict, forbidden, notFound } from '../../utils/errors.js';
 import { nextNumber } from '../../utils/numbering.js';
@@ -327,7 +327,7 @@ export async function downloadLink(photoId: number, user: AuthUser, ip: string, 
         ua,
     ]);
     await audit(ctx, 'PHOTO_DOWNLOAD', 'photos', photoId, { variant: useEdited ? 'EDITED' : 'ORIGINAL' });
-    return { url: await storage.signedUrl(key, { downloadName: name, ttlSeconds: 120 }), expiresIn: 120, fileName: name };
+    return { url: deliveryUrl(key, { downloadName: name, ttlSeconds: 120 }), expiresIn: 120, fileName: name };
 }
 
 /** All HD photos the customer can download, grouped by event. */
