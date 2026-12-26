@@ -2,12 +2,22 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import util from 'node:util';
 import sharp from 'sharp';
 import { execute, json, query } from '../../db/pool.js';
 import { badRequest } from '../../utils/errors.js';
 
 const require = createRequire(import.meta.url);
+
+/** Node 22+ removed util.TextEncoder; TensorFlow.js still does `new util.TextEncoder()`. */
+function patchTfjsNodeTextEncoder() {
+    const u = util as typeof util & { TextEncoder?: typeof TextEncoder; TextDecoder?: typeof TextDecoder };
+    if (typeof u.TextEncoder !== 'function') u.TextEncoder = globalThis.TextEncoder;
+    if (typeof u.TextDecoder !== 'function') u.TextDecoder = globalThis.TextDecoder;
+    const cjs = require('util') as typeof u;
+    if (typeof cjs.TextEncoder !== 'function') cjs.TextEncoder = globalThis.TextEncoder;
+    if (typeof cjs.TextDecoder !== 'function') cjs.TextDecoder = globalThis.TextDecoder;
+}
 
 const MODEL_DIR = path.resolve(process.cwd(), 'models', 'face');
 const MODEL_BASE = 'https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.15/model';
@@ -45,12 +55,12 @@ async function ensureModels() {
 
 async function loadEngine() {
     if (loaded) return;
-    // Default package entry is face-api.node.js, which requires native @tensorflow/tfjs-node.
-    // Load the JS CPU bundle so Linux servers work without compiling tfjs-node.
-    const esm = pathToFileURL(require.resolve('@vladmandic/face-api/dist/face-api.esm.js')).href;
-    faceapi = (await import(esm)) as FaceApi;
+    patchTfjsNodeTextEncoder();
+    // Node build that uses @tensorflow/tfjs + WASM (no native tfjs-node).
+    faceapi = require('@vladmandic/face-api/dist/face-api.node-wasm.js') as FaceApi;
     tf = faceapi.tf as unknown as TfRuntime;
-    await tf.setBackend('cpu');
+    const wasmOk = await tf.setBackend('wasm').catch(() => false);
+    if (!wasmOk) await tf.setBackend('cpu');
     await tf.ready();
     await ensureModels();
     await faceapi.nets.tinyFaceDetector.loadFromDisk(MODEL_DIR);
