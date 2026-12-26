@@ -312,7 +312,7 @@ router.post(
         if (!req.file) throw badRequest('Upload a clear selfie.', [{ field: 'selfie', message: 'Required' }]);
         const consent = req.body.consent === true || req.body.consent === 'true' || req.body.consent === '1';
         const proof = typeof req.body.proof === 'string' ? req.body.proof : typeof req.headers['x-event-phone'] === 'string' ? req.headers['x-event-phone'] : undefined;
-        await assertFaceSearchAllowed(a.gallery.event_id, proof, consent, a.isOwner || a.isStaff);
+        await assertFaceSearchAllowed(a.gallery.event_id, proof, consent, a.isOwner || a.isStaff || !!req.gallery?.openAsQr);
         const ids = await searchBySelfie(a.gallery.event_id, req.file.buffer);
         if (!ids.length) return ok(res, { items: [], total: 0, page: 1, pageSize: 200, totalPages: 0 }, 'No matching photos found. Try a clearer, front-facing selfie.');
         ok(res, await listGalleryPhotos(a, req.user, { page: 1, pageSize: 200, ids }), 'Photos matched to your selfie');

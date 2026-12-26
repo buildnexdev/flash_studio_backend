@@ -114,9 +114,9 @@ export async function verifyEventOtp(eventId: number, galleryId: number, phoneRa
     return { verified: true, phone, proof: signEventPhone(eventId, phone), expiresAt: expires.toISOString() };
 }
 
-export async function assertFaceSearchAllowed(eventId: number, proof: string | undefined, consent: boolean, isOwner: boolean) {
+export async function assertFaceSearchAllowed(eventId: number, proof: string | undefined, consent: boolean, skipPhone: boolean) {
     if (!consent) throw forbidden('Face search needs your consent to compare a selfie with this event only.');
-    if (isOwner) return;
+    if (skipPhone) return;
     const claim = readEventPhone(proof);
     if (!claim || claim.eventId !== eventId) throw forbidden('Verify your phone for this event before using face search.');
     const row = await queryOne(

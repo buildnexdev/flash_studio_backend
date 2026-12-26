@@ -160,7 +160,7 @@ export const DEFAULT_SETTINGS: Settings = {
         requirePhoneVerification: false,
     },
     notifications: { email: true, whatsapp: false, sms: false },
-    ai: { faceSearch: false, culling: true, blurThreshold: 60 },
+    ai: { faceSearch: true, culling: true, blurThreshold: 60 },
     website: {
         bannerActive: true,
         bannerDiscount: '10% OFF',

@@ -13,7 +13,9 @@ import { config } from '../../config/env.js';
 import { execute, json, query, queryOne } from '../../db/pool.js';
 import { blurScore, dHash, hamming } from '../../lib/images.js';
 import { badRequest } from '../../utils/errors.js';
+import { storage } from '../../lib/storage.js';
 import { getSetting } from '../settings/settings.service.js';
+import { indexFacesLocal, searchLocal } from './local-face.js';
 
 export type PhotoCategory = 'SINGLE' | 'COUPLE' | 'FAMILY' | 'GROUP' | 'OTHER';
 
@@ -45,8 +47,12 @@ const client = () =>
 
 const collectionId = (eventId: number) => `photolab-event-${eventId}`;
 
+const localFaces = () => config.AI_FACE_PROVIDER === 'local';
+const rekognitionFaces = () => config.AI_FACE_PROVIDER === 'rekognition';
+
 export async function faceSearchEnabled(): Promise<boolean> {
-    return config.AI_FACE_PROVIDER === 'rekognition' && (await getSetting('ai')).faceSearch;
+    if (!localFaces() && !rekognitionFaces()) return false;
+    return (await getSetting('ai')).faceSearch;
 }
 
 /** Rekognition accepts images up to 5 MB; send a downscaled JPEG. */
@@ -63,6 +69,10 @@ async function ensureCollection(eventId: number) {
 /** Index faces of a processed photo; fills faces_count, eyes_closed and an automatic category. */
 export async function indexFaces(photoId: number, eventId: number, image: Buffer): Promise<void> {
     if (!(await faceSearchEnabled())) return;
+    if (localFaces()) {
+        await indexFacesLocal(photoId, eventId, image);
+        return;
+    }
     await ensureCollection(eventId);
     const out = await client().send(
         new IndexFacesCommand({
@@ -85,6 +95,7 @@ export async function indexFaces(photoId: number, eventId: number, image: Buffer
 /** Find photos in an event that contain the person in the selfie. */
 export async function searchBySelfie(eventId: number, selfie: Buffer): Promise<number[]> {
     if (!(await faceSearchEnabled())) throw badRequest('Face search is not enabled for this studio.');
+    if (localFaces()) return searchLocal(eventId, selfie);
     try {
         const out = await client().send(
             new SearchFacesByImageCommand({ CollectionId: collectionId(eventId), Image: { Bytes: await forRekognition(selfie) }, FaceMatchThreshold: 85, MaxFaces: 1000 }),
@@ -99,6 +110,37 @@ export async function searchBySelfie(eventId: number, selfie: Buffer): Promise<n
         if (name === 'ResourceNotFoundException') return [];
         throw err;
     }
+}
+
+/** Index faces already stored for an event (OneDrive dump / existing gallery). */
+export async function indexEventFaces(eventId: number) {
+    if (!(await faceSearchEnabled())) throw badRequest('Turn on face search in Settings and set AI_FACE_PROVIDER=local (or rekognition).');
+    const photos = await query<{ id: number; original_key: string }>(
+        'SELECT id, original_key FROM tblPhoto WHERE event_id = ? AND deleted_at IS NULL AND original_key IS NOT NULL ORDER BY id',
+        [eventId],
+    );
+    let indexed = 0;
+    let skipped = 0;
+    let failed = 0;
+    for (const p of photos) {
+        const done = await queryOne<{ id: number }>(
+            "SELECT id FROM tblPhotoFace WHERE photo_id = ? AND provider_face_id LIKE 'local-%' LIMIT 1",
+            [p.id],
+        );
+        if (done && localFaces()) {
+            skipped += 1;
+            continue;
+        }
+        try {
+            const buf = await storage.get(p.original_key);
+            await indexFaces(p.id, eventId, buf);
+            indexed += 1;
+        } catch (err) {
+            failed += 1;
+            console.error('[ai] index event face failed', p.id, err instanceof Error ? err.message : err);
+        }
+    }
+    return { total: photos.length, indexed, skipped, failed };
 }
 
 /* ---------------- Tags & categories (manual, always available) ---------------- */

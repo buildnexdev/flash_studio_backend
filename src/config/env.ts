@@ -60,7 +60,7 @@ const schema = z.object({
         .optional()
         .transform((v) => v !== 'false'),
 
-    AI_FACE_PROVIDER: z.enum(['off', 'rekognition']).default('off'),
+    AI_FACE_PROVIDER: z.enum(['off', 'local', 'rekognition']).default('local'),
     AI_CULLING_ENABLED: z
         .string()
         .optional()
