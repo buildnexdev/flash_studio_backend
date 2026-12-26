@@ -10,6 +10,7 @@ import mysql from 'mysql2/promise';
 import sharp from 'sharp';
 import dotenv from 'dotenv';
 import { S3Client, PutObjectCommand } from '@aws-sdk/client-s3';
+import { ftpPullEnabled, pullFromClientFtp } from './ftp_pull.mjs';
 
 dotenv.config();
 
@@ -134,26 +135,31 @@ async function uploadToS3(key, buffer, contentType) {
     );
 }
 
-// Quick check if file is ready without blocking other photos
-async function isFileReadyAndNonZero(filePath) {
-    try {
-        if (!fs.existsSync(filePath)) return false;
-        const initialStat = fs.statSync(filePath);
-        if (initialStat.size === 0) {
-            await new Promise((r) => setTimeout(r, 1200));
-            if (!fs.existsSync(filePath)) return false;
-            const secondStat = fs.statSync(filePath);
-            return secondStat.size > 0;
-        }
+/** Paths currently uploading to S3 / DB. Never delete or re-read these. */
+const inFlight = new Set();
+/** path -> { size, seenAt } so we only ingest after size stays still across polls. */
+const sizeSeen = new Map();
+const MAX_PARALLEL = Number(process.env.CAMERA_WATCH_CONCURRENCY || 3);
+const STABLE_MS = 2000;
+const EMPTY_MAX_AGE_SEC = 10 * 60;
 
-        const size1 = initialStat.size;
-        await new Promise((r) => setTimeout(r, 500));
-        if (!fs.existsSync(filePath)) return false;
-        const size2 = fs.statSync(filePath).size;
-        return size1 > 0 && size1 === size2;
+function collectImageFiles(dir, out = []) {
+    if (!fs.existsSync(dir)) return out;
+    let entries;
+    try {
+        entries = fs.readdirSync(dir, { withFileTypes: true });
     } catch {
-        return false;
+        return out;
     }
+    for (const entry of entries) {
+        const fullPath = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+            if (entry.name !== 'processed') collectImageFiles(fullPath, out);
+        } else if (entry.isFile() && /\.(jpe?g|png|webp|heic)$/i.test(entry.name) && !entry.name.startsWith('.')) {
+            out.push(fullPath);
+        }
+    }
+    return out;
 }
 
 async function processPhoto(filePath) {
@@ -163,22 +169,6 @@ async function processPhoto(filePath) {
 
     // Dynamically find company ID
     const companyId = await resolveCompanyFromPath(filePath);
-
-    // Fast check: is file ready & non-zero?
-    const ready = await isFileReadyAndNonZero(filePath);
-    if (!ready) {
-        try {
-            const stat = fs.statSync(filePath);
-            if (stat.size === 0) {
-                const ageSeconds = (Date.now() - stat.mtimeMs) / 1000;
-                if (ageSeconds > 15) {
-                    fs.unlinkSync(filePath);
-                    console.log(`[CLEANUP] Deleted empty 0-byte file: ${filename}`);
-                }
-            }
-        } catch {}
-        return;
-    }
 
     console.log(`\n[INGEST] Detected camera photo: ${filename} (Resolved to Company ID #${companyId})`);
 
@@ -326,23 +316,78 @@ async function processPhoto(filePath) {
     }
 }
 
-// Recursively find and process all image files
-async function scanDirectory(dir) {
-    if (!fs.existsSync(dir)) return;
-    try {
-        const entries = fs.readdirSync(dir, { withFileTypes: true });
-        for (const entry of entries) {
-            const fullPath = path.join(dir, entry.name);
-            if (entry.isDirectory()) {
-                if (entry.name !== 'processed') {
-                    await scanDirectory(fullPath);
-                }
-            } else if (entry.isFile()) {
-                await processPhoto(fullPath);
-            }
+function maybeCleanupEmpty(filePath, filename, stat) {
+    const ageSeconds = (Date.now() - stat.mtimeMs) / 1000;
+    // Sony FTP creates a 0-byte file first, then streams the JPEG. Deleting that
+    // file while the camera still shows 0% kills the transfer.
+    if (stat.size === 0 && ageSeconds > EMPTY_MAX_AGE_SEC) {
+        try {
+            fs.unlinkSync(filePath);
+            sizeSeen.delete(filePath);
+            console.log(`[CLEANUP] Deleted stale 0-byte file after ${Math.round(ageSeconds)}s: ${filename}`);
+        } catch {}
+    }
+}
+
+async function scanOnce() {
+    const files = collectImageFiles(BASE_WATCH_DIR);
+    const now = Date.now();
+    let started = 0;
+    const busy = inFlight.size;
+
+    for (const filePath of files) {
+        if (inFlight.has(filePath)) continue;
+        const filename = path.basename(filePath);
+        let stat;
+        try {
+            stat = fs.statSync(filePath);
+        } catch {
+            sizeSeen.delete(filePath);
+            continue;
         }
-    } catch (err) {
-        console.error(`[SCAN ERROR] at ${dir}:`, err);
+
+        if (stat.size === 0) {
+            maybeCleanupEmpty(filePath, filename, stat);
+            sizeSeen.delete(filePath);
+            continue;
+        }
+
+        // Still growing (camera / FTP still writing).
+        if (now - stat.mtimeMs < STABLE_MS) {
+            sizeSeen.set(filePath, { size: stat.size, seenAt: now });
+            continue;
+        }
+
+        const prev = sizeSeen.get(filePath);
+        if (!prev || prev.size !== stat.size) {
+            sizeSeen.set(filePath, { size: stat.size, seenAt: now });
+            continue;
+        }
+        if (now - prev.seenAt < STABLE_MS) continue;
+
+        if (busy + started >= MAX_PARALLEL) break;
+
+        inFlight.add(filePath);
+        started += 1;
+        processPhoto(filePath)
+            .catch((err) => console.error(`[ERROR] ${filename}:`, err))
+            .finally(() => {
+                inFlight.delete(filePath);
+                sizeSeen.delete(filePath);
+            });
+    }
+
+    if (files.length && started === 0 && busy === 0) {
+        const waiting = files.filter((f) => {
+            try {
+                return fs.statSync(f).size === 0;
+            } catch {
+                return false;
+            }
+        });
+        if (waiting.length) {
+            console.log(`[WAIT] ${waiting.length} file(s) still 0 bytes (camera FTP writing). Not deleting.`);
+        }
     }
 }
 
@@ -352,12 +397,19 @@ console.log('\x1b[32m===========================================================
 console.log(`Watching Root   : \x1b[33m${BASE_WATCH_DIR}\x1b[0m`);
 console.log(`S3 Bucket       : \x1b[35m${s3Bucket} (${s3Region})\x1b[0m`);
 console.log(`Folder Structure: \x1b[36mFTPImages/companyid<ID>/<EventTitle>/...\x1b[0m`);
-console.log(`Storage Status  : \x1b[32m${isS3Enabled ? 'Pure AWS S3 Cloud (Zero Server Disk Usage)' : 'Local Fallback (Set AWS credentials in .env)'}\x1b[0m\n`);
+console.log(`Storage Status  : \x1b[32m${isS3Enabled ? 'Pure AWS S3 Cloud (Zero Server Disk Usage)' : 'Local Fallback (Set AWS credentials in .env)'}\x1b[0m`);
+console.log(`Ingest          : wait until file size is stable, up to ${MAX_PARALLEL} photos in parallel`);
+console.log(`Client FTP pull : \x1b[33m${ftpPullEnabled() ? `${process.env.FTP_HOST}:${process.env.FTP_PORT || 21}` : 'off (set FTP_HOST + FTP_USER + FTP_PASS)'}\x1b[0m\n`);
 
 async function startPolling() {
-    await scanDirectory(BASE_WATCH_DIR);
-    setTimeout(startPolling, 2500);
+    try {
+        if (ftpPullEnabled()) await pullFromClientFtp(BASE_WATCH_DIR);
+        await scanOnce();
+    } catch (err) {
+        console.error('[SCAN ERROR]', err);
+    }
+    setTimeout(startPolling, 1500);
 }
 
 startPolling();
-console.log('✔ Polling active (checking every 2.5s). Photos arriving via FTP publish to QR & website automatically!\n');
+console.log('✔ Polling active. Incomplete FTP files are left alone until the camera finishes writing.\n');

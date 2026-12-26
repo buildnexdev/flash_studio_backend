@@ -7,9 +7,13 @@ import os from 'os';
 
 // Configuration
 const FTP_PORT = parseInt(process.env.FTP_PORT || '2121', 10);
-const DEFAULT_SAVE_DIR = path.resolve(process.env.SAVE_DIR || 'C:\\Shoots\\Live');
+const DEFAULT_SAVE_DIR = path.resolve(process.env.SAVE_DIR || process.env.LIVE_SHOOTS_DIR || 'C:\\Shoots\\Live');
 const USERNAME = process.env.FTP_USER || 'camera';
 const PASSWORD = process.env.FTP_PASS || '1234';
+const PASV_ADDRESS = (process.env.FTP_PASV_ADDRESS || '').trim();
+const PASV_MIN = parseInt(process.env.FTP_PASV_MIN || '50000', 10);
+const PASV_MAX = parseInt(process.env.FTP_PASV_MAX || '50100', 10);
+const DATA_TIMEOUT_MS = parseInt(process.env.FTP_DATA_TIMEOUT_MS || '20000', 10);
 
 // Ensure save directory exists
 if (!fs.existsSync(DEFAULT_SAVE_DIR)) {
@@ -58,9 +62,44 @@ function handleClient(socket) {
             try { dataServer.close(); } catch {}
             dataServer = null;
         }
+        if (dataSocket) {
+            try { dataSocket.destroy(); } catch {}
+        }
         dataSocket = null;
         dataSocketPromise = null;
         dataSocketResolver = null;
+    }
+
+    function waitForDataSocket() {
+        if (dataSocket) return Promise.resolve(dataSocket);
+        if (!dataSocketPromise) return Promise.reject(new Error('No data connection'));
+        return Promise.race([
+            dataSocketPromise,
+            new Promise((_, reject) => setTimeout(() => reject(new Error('Data connection timed out')), DATA_TIMEOUT_MS)),
+        ]);
+    }
+
+    function pasvListen(onReady) {
+        resetData();
+        dataSocketPromise = new Promise((resolve) => {
+            dataSocketResolver = resolve;
+        });
+        dataServer = net.createServer((dSocket) => {
+            dataSocket = dSocket;
+            dSocket.setTimeout(120000);
+            if (dataSocketResolver) dataSocketResolver(dSocket);
+        });
+        dataServer.on('error', (err) => console.error('[FTP] data port error:', err.message));
+        const port =
+            PASV_MAX > PASV_MIN ? PASV_MIN + Math.floor(Math.random() * (PASV_MAX - PASV_MIN + 1)) : 0;
+        dataServer.listen(port, '0.0.0.0', () => onReady(dataServer.address().port));
+    }
+
+    function advertisedIp() {
+        if (PASV_ADDRESS) return PASV_ADDRESS;
+        const local = socket.localAddress ? socket.localAddress.replace(/^.*:/, '') : '';
+        if (local && local !== '127.0.0.1' && !local.startsWith('169.254')) return local;
+        return primaryIp;
     }
 
     send(220, 'Flash Studio Camera FTP Bridge Ready');
@@ -116,42 +155,19 @@ function handleClient(socket) {
 
                 // Passive Mode (Camera connects to laptop)
                 case 'PASV': {
-                    resetData();
-                    dataSocketPromise = new Promise((resolve) => {
-                        dataSocketResolver = resolve;
-                    });
-
-                    dataServer = net.createServer((dSocket) => {
-                        dataSocket = dSocket;
-                        if (dataSocketResolver) dataSocketResolver(dSocket);
-                    });
-
-                    const clientBoundIp = (socket.localAddress ? socket.localAddress.replace(/^.*:/, '') : '') || primaryIp;
-
-                    dataServer.listen(0, '0.0.0.0', () => {
-                        const port = dataServer.address().port;
+                    pasvListen((port) => {
+                        const ip = advertisedIp();
                         const p1 = Math.floor(port / 256);
                         const p2 = port % 256;
-                        const ipParts = clientBoundIp.split('.').join(',');
-                        send(227, `Entering Passive Mode (${ipParts},${p1},${p2})`);
+                        console.log(`[FTP] PASV ${ip}:${port} (camera must reach this host:port)`);
+                        send(227, `Entering Passive Mode (${ip.split('.').join(',')},${p1},${p2})`);
                     });
                     break;
                 }
 
-                // Extended Passive Mode
                 case 'EPSV': {
-                    resetData();
-                    dataSocketPromise = new Promise((resolve) => {
-                        dataSocketResolver = resolve;
-                    });
-
-                    dataServer = net.createServer((dSocket) => {
-                        dataSocket = dSocket;
-                        if (dataSocketResolver) dataSocketResolver(dSocket);
-                    });
-
-                    dataServer.listen(0, '0.0.0.0', () => {
-                        const port = dataServer.address().port;
+                    pasvListen((port) => {
+                        console.log(`[FTP] EPSV port ${port}`);
                         send(229, `Entering Extended Passive Mode (|||${port}|)`);
                     });
                     break;
@@ -225,7 +241,7 @@ function handleClient(socket) {
                 case 'NLST': {
                     send(150, 'Here comes the directory listing.');
                     try {
-                        const dSocket = dataSocket || await dataSocketPromise;
+                        const dSocket = await waitForDataSocket();
                         const files = fs.readdirSync(DEFAULT_SAVE_DIR);
                         dSocket.write(files.join('\r\n') + '\r\n');
                         dSocket.end();
@@ -245,26 +261,23 @@ function handleClient(socket) {
                     send(150, `Opening BINARY mode data connection for ${filename}`);
 
                     try {
-                        const dSocket = dataSocket || await dataSocketPromise;
+                        const dSocket = await waitForDataSocket();
                         const writeStream = fs.createWriteStream(destPath);
-
                         dSocket.pipe(writeStream);
-
                         writeStream.on('finish', () => {
                             totalUploaded++;
                             console.log(`\x1b[32m[SUCCESS] Photo Received:\x1b[0m ${filename} -> Saved to: ${destPath} (Total: ${totalUploaded})`);
                             send(226, 'Transfer complete.');
                             resetData();
                         });
-
                         writeStream.on('error', (err) => {
                             console.error(`[ERROR] File write error:`, err);
                             send(451, 'Error writing file.');
                             resetData();
                         });
                     } catch (err) {
-                        console.error('[ERROR] Data connection failed:', err);
-                        send(425, 'Cannot open data connection.');
+                        console.error('[ERROR] Data connection failed:', err.message);
+                        send(425, 'Cannot open data connection. Check PASV IP and firewall ports.');
                         resetData();
                     }
                     break;

@@ -31,7 +31,7 @@ export interface CompanyInput {
 export interface CompanyRequestInput {
     companyName: string;
     phone: string;
-    email: string;
+    email?: string | null;
     notes?: string | null;
 }
 
@@ -83,7 +83,7 @@ export interface StudioRegisterInput {
     companyName: string;
     ownerName: string;
     phone: string;
-    email: string;
+    email?: string | null;
     city?: string | null;
     planId: StudioPlanId | 'studio' | 'unlimited';
 }
@@ -454,7 +454,7 @@ export async function createCompanyRequest(input: CompanyRequestInput) {
     const res = await platformExecute(
         `INSERT INTO tblCompanyRequest (company_name, phone, email, notes, status)
          VALUES (?, ?, ?, ?, 'PENDING')`,
-        [input.companyName.trim(), cleanPhone, input.email.trim().toLowerCase(), input.notes?.trim() || null],
+        [input.companyName.trim(), cleanPhone, (input.email || '').trim().toLowerCase(), input.notes?.trim() || null],
     );
     return { id: res.insertId, companyName: input.companyName.trim() };
 }
@@ -487,7 +487,7 @@ export async function registerStudioFromSite(input: StudioRegisterInput) {
         '',
         `Company: ${input.companyName.trim()}`,
         `Owner: ${input.ownerName.trim()}`,
-        `Email: ${input.email.trim().toLowerCase()}`,
+        `Email: ${(input.email || '').trim().toLowerCase() || '—'}`,
         `Phone: ${input.phone.replace(/\D/g, '').slice(-10)}`,
         input.city?.trim() ? `City: ${input.city.trim()}` : '',
         `Plan: ${plan.name} (₹${plan.amountInr}/month)`,

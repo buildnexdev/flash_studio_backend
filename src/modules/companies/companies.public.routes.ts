@@ -119,7 +119,7 @@ router.post(
             companyName: z.string().trim().min(2, 'Enter company name').max(150),
             ownerName: z.string().trim().min(2, 'Enter owner name').max(120),
             phone: z.string().trim().regex(/^\d{10}$/, 'Enter a 10-digit phone number'),
-            email,
+            email: z.preprocess((v) => (typeof v === 'string' && !v.trim() ? undefined : v), email.optional()),
             city: z.string().trim().max(80).optional().nullable(),
             planId: z.enum(['starter', 'professional', 'business', 'studio', 'unlimited']),
         }),
