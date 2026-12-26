@@ -1,9 +1,13 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import sharp from 'sharp';
 import { execute, json, query } from '../../db/pool.js';
 import { badRequest } from '../../utils/errors.js';
+
+const require = createRequire(import.meta.url);
 
 const MODEL_DIR = path.resolve(process.cwd(), 'models', 'face');
 const MODEL_BASE = 'https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.15/model';
@@ -20,9 +24,13 @@ const MATCH_DISTANCE = 0.52;
 let loaded = false;
 
 type FaceApi = typeof import('@vladmandic/face-api');
-type Tf = typeof import('@tensorflow/tfjs');
+type TfRuntime = {
+    setBackend: (name: string) => Promise<boolean>;
+    ready: () => Promise<void>;
+    tensor3d: (values: Uint8Array, shape: [number, number, number]) => { dispose: () => void };
+};
 let faceapi: FaceApi;
-let tf: Tf;
+let tf: TfRuntime;
 
 async function ensureModels() {
     await mkdir(MODEL_DIR, { recursive: true });
@@ -37,10 +45,13 @@ async function ensureModels() {
 
 async function loadEngine() {
     if (loaded) return;
-    tf = await import('@tensorflow/tfjs');
+    // Default package entry is face-api.node.js, which requires native @tensorflow/tfjs-node.
+    // Load the JS CPU bundle so Linux servers work without compiling tfjs-node.
+    const esm = pathToFileURL(require.resolve('@vladmandic/face-api/dist/face-api.esm.js')).href;
+    faceapi = (await import(esm)) as FaceApi;
+    tf = faceapi.tf as unknown as TfRuntime;
     await tf.setBackend('cpu');
     await tf.ready();
-    faceapi = await import('@vladmandic/face-api');
     await ensureModels();
     await faceapi.nets.tinyFaceDetector.loadFromDisk(MODEL_DIR);
     await faceapi.nets.faceLandmark68Net.loadFromDisk(MODEL_DIR);
