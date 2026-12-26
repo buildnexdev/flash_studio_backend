@@ -523,13 +523,15 @@ export interface GalleryPhotoQuery {
     tag?: string;
     ids?: number[];
     since?: number;
+    /** Find-my-photos: return matches even if the studio has not published yet. */
+    allowUnpublished?: boolean;
 }
 
 export async function listGalleryPhotos(access: GalleryAccess, user: AuthUser | undefined, q: GalleryPhotoQuery) {
     const scope = scopeFilter(access);
     const where = ['p.gallery_id = ?', 'p.deleted_at IS NULL', 'p.is_rejected = 0', 'p.preview_key IS NOT NULL'];
     const params: unknown[] = [access.gallery.id];
-    if (!access.isStaff) where.push('p.is_published = 1');
+    if (!access.isStaff && !q.allowUnpublished) where.push('p.is_published = 1');
     where.push(scope.sql.replace(/^ AND /, '') || '1=1');
     params.push(...scope.params);
     if (q.albumId) { where.push('p.album_id = ?'); params.push(q.albumId); }

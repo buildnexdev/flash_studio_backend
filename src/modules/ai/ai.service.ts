@@ -115,8 +115,8 @@ export async function searchBySelfie(eventId: number, selfie: Buffer): Promise<n
 /** Index faces already stored for an event (OneDrive dump / existing gallery). */
 export async function indexEventFaces(eventId: number) {
     if (!(await faceSearchEnabled())) throw badRequest('Turn on face search in Settings and set AI_FACE_PROVIDER=local (or rekognition).');
-    const photos = await query<{ id: number; original_key: string }>(
-        'SELECT id, original_key FROM tblPhoto WHERE event_id = ? AND deleted_at IS NULL AND original_key IS NOT NULL ORDER BY id',
+    const photos = await query<{ id: number; original_key: string | null; preview_key: string | null }>(
+        'SELECT id, original_key, preview_key FROM tblPhoto WHERE event_id = ? AND deleted_at IS NULL ORDER BY id',
         [eventId],
     );
     let indexed = 0;
@@ -124,7 +124,7 @@ export async function indexEventFaces(eventId: number) {
     let failed = 0;
     for (const p of photos) {
         const done = await queryOne<{ id: number }>(
-            "SELECT id FROM tblPhotoFace WHERE photo_id = ? AND provider_face_id LIKE 'local-%' LIMIT 1",
+            "SELECT id FROM tblPhotoFace WHERE photo_id = ? AND embedding IS NOT NULL AND provider_face_id LIKE 'local-%' LIMIT 1",
             [p.id],
         );
         if (done && localFaces()) {
@@ -132,7 +132,12 @@ export async function indexEventFaces(eventId: number) {
             continue;
         }
         try {
-            const buf = await storage.get(p.original_key);
+            const key = p.original_key || p.preview_key;
+            if (!key) {
+                skipped += 1;
+                continue;
+            }
+            const buf = await storage.get(key);
             await indexFaces(p.id, eventId, buf);
             indexed += 1;
         } catch (err) {

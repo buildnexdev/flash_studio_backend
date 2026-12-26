@@ -30,14 +30,15 @@ const MODEL_FILES = [
     'face_recognition_model.bin',
 ];
 
-const MATCH_DISTANCE = 0.52;
+const MATCH_DISTANCE = 0.6;
 let loaded = false;
+let loading: Promise<void> | null = null;
 
 type FaceApi = typeof import('@vladmandic/face-api');
 type TfRuntime = {
     setBackend: (name: string) => Promise<boolean>;
     ready: () => Promise<void>;
-    tensor3d: (values: Uint8Array, shape: [number, number, number]) => { dispose: () => void };
+    tensor3d: (values: Float32Array, shape: [number, number, number], dtype?: string) => { dispose: () => void };
 };
 let faceapi: FaceApi;
 let tf: TfRuntime;
@@ -55,28 +56,32 @@ async function ensureModels() {
 
 async function loadEngine() {
     if (loaded) return;
-    patchTfjsNodeTextEncoder();
-    // Node build that uses @tensorflow/tfjs + WASM (no native tfjs-node).
-    faceapi = require('@vladmandic/face-api/dist/face-api.node-wasm.js') as FaceApi;
-    tf = faceapi.tf as unknown as TfRuntime;
-    const wasmOk = await tf.setBackend('wasm').catch(() => false);
-    if (!wasmOk) await tf.setBackend('cpu');
-    await tf.ready();
-    await ensureModels();
-    await faceapi.nets.tinyFaceDetector.loadFromDisk(MODEL_DIR);
-    await faceapi.nets.faceLandmark68Net.loadFromDisk(MODEL_DIR);
-    await faceapi.nets.faceRecognitionNet.loadFromDisk(MODEL_DIR);
-    loaded = true;
+    loading ??= (async () => {
+        patchTfjsNodeTextEncoder();
+        faceapi = require('@vladmandic/face-api/dist/face-api.node-wasm.js') as FaceApi;
+        tf = faceapi.tf as unknown as TfRuntime;
+        const wasmOk = await tf.setBackend('wasm').catch(() => false);
+        if (!wasmOk) await tf.setBackend('cpu');
+        await tf.ready();
+        await ensureModels();
+        await faceapi.nets.tinyFaceDetector.loadFromDisk(MODEL_DIR);
+        await faceapi.nets.faceLandmark68Net.loadFromDisk(MODEL_DIR);
+        await faceapi.nets.faceRecognitionNet.loadFromDisk(MODEL_DIR);
+        loaded = true;
+    })();
+    await loading;
 }
 
 async function toTensor(image: Buffer) {
     const { data, info } = await sharp(image)
         .rotate()
-        .resize(640, 640, { fit: 'inside', withoutEnlargement: true })
+        .resize(800, 800, { fit: 'inside', withoutEnlargement: false })
         .removeAlpha()
         .raw()
         .toBuffer({ resolveWithObject: true });
-    return tf.tensor3d(new Uint8Array(data), [info.height, info.width, 3]);
+    const pixels = new Float32Array(data.length);
+    for (let i = 0; i < data.length; i++) pixels[i] = data[i];
+    return tf.tensor3d(pixels, [info.height, info.width, 3], 'float32');
 }
 
 async function descriptorsFrom(image: Buffer): Promise<number[][]> {
@@ -84,7 +89,7 @@ async function descriptorsFrom(image: Buffer): Promise<number[][]> {
     const tensor = await toTensor(image);
     try {
         const dets = await faceapi
-            .detectAllFaces(tensor, new faceapi.TinyFaceDetectorOptions({ inputSize: 416, scoreThreshold: 0.38 }))
+            .detectAllFaces(tensor, new faceapi.TinyFaceDetectorOptions({ inputSize: 416, scoreThreshold: 0.15 }))
             .withFaceLandmarks()
             .withFaceDescriptors();
         return dets.map((d) => Array.from(d.descriptor));
@@ -104,16 +109,55 @@ function euclid(a: number[], b: number[]) {
 }
 
 function parseEmbedding(raw: unknown): number[] | null {
-    if (Array.isArray(raw)) return raw.map(Number);
+    if (Buffer.isBuffer(raw)) return parseEmbedding(raw.toString('utf8'));
+    if (Array.isArray(raw)) {
+        const v = raw.map(Number).filter((n) => Number.isFinite(n));
+        return v.length >= 64 ? v : null;
+    }
+    if (raw && typeof raw === 'object') {
+        const vals = Object.values(raw as Record<string, unknown>).map(Number).filter((n) => Number.isFinite(n));
+        return vals.length >= 64 ? vals : null;
+    }
     if (typeof raw === 'string') {
         try {
-            const v = JSON.parse(raw) as unknown;
-            return Array.isArray(v) ? v.map(Number) : null;
+            return parseEmbedding(JSON.parse(raw) as unknown);
         } catch {
             return null;
         }
     }
     return null;
+}
+
+async function loadIndexed(eventId: number) {
+    return query<{ photo_id: number; embedding: unknown }>(
+        "SELECT photo_id, embedding FROM tblPhotoFace WHERE event_id = ? AND embedding IS NOT NULL AND provider_face_id LIKE 'local-%'",
+        [eventId],
+    );
+}
+
+/** Index any event photos that do not yet have a local embedding. */
+export async function ensureLocalIndex(eventId: number) {
+    const { storage } = await import('../../lib/storage.js');
+    const photos = await query<{ id: number; original_key: string | null; preview_key: string | null }>(
+        'SELECT id, original_key, preview_key FROM tblPhoto WHERE event_id = ? AND deleted_at IS NULL ORDER BY id',
+        [eventId],
+    );
+    const done = new Set(
+        (await query<{ photo_id: number }>(
+            "SELECT DISTINCT photo_id FROM tblPhotoFace WHERE event_id = ? AND embedding IS NOT NULL AND provider_face_id LIKE 'local-%'",
+            [eventId],
+        )).map((r) => r.photo_id),
+    );
+    for (const p of photos) {
+        if (done.has(p.id)) continue;
+        const key = p.original_key || p.preview_key;
+        if (!key) continue;
+        try {
+            await indexFacesLocal(p.id, eventId, await storage.get(key));
+        } catch (err) {
+            console.error('[ai] face index failed', p.id, err instanceof Error ? err.message : err);
+        }
+    }
 }
 
 export async function indexFacesLocal(photoId: number, eventId: number, image: Buffer): Promise<number> {
@@ -135,15 +179,27 @@ export async function indexFacesLocal(photoId: number, eventId: number, image: B
 export async function searchLocal(eventId: number, selfie: Buffer): Promise<number[]> {
     const probe = await descriptorsFrom(selfie);
     if (!probe.length) throw badRequest('No face was found. Use a clear, front-facing photo or selfie.');
-    const rows = await query<{ photo_id: number; embedding: unknown }>(
-        "SELECT photo_id, embedding FROM tblPhotoFace WHERE event_id = ? AND embedding IS NOT NULL AND provider_face_id LIKE 'local-%'",
-        [eventId],
-    );
+    let rows = await loadIndexed(eventId);
+    if (!rows.length) {
+        await ensureLocalIndex(eventId);
+        rows = await loadIndexed(eventId);
+    }
+    if (!rows.length) {
+        throw badRequest('This event has no indexed faces yet. In the studio, open the event and click Index faces, then try again.');
+    }
     const hits = new Set<number>();
+    let best = Infinity;
     for (const row of rows) {
         const emb = parseEmbedding(row.embedding);
         if (!emb?.length) continue;
-        if (probe.some((p) => euclid(p, emb) <= MATCH_DISTANCE)) hits.add(row.photo_id);
+        for (const p of probe) {
+            const d = euclid(p, emb);
+            if (d < best) best = d;
+            if (d <= MATCH_DISTANCE) hits.add(row.photo_id);
+        }
+    }
+    if (!hits.size) {
+        console.warn('[ai] face search no match', { eventId, indexed: rows.length, bestDistance: Number.isFinite(best) ? +best.toFixed(3) : null });
     }
     return [...hits];
 }
